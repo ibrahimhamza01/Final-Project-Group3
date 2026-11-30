@@ -1,0 +1,23 @@
+# WildQuest app theme: a field-guide look (forest green on warm paper).
+# Streamlit reads this file when the app is started from the repository root.
+
+[theme]
+base = "light"
+primaryColor = "#2E6B3F"
+backgroundColor = "#FAF7EF"
+secondaryBackgroundColor = "#EFE9DA"
+textColor = "#1F2A1C"
+linkColor = "#2E6B3F"
+borderColor = "#D9CFB8"
+headingFont = "serif"
+baseRadius = "0.6rem"
+showSidebarBorder = true
+
+[theme.sidebar]
+backgroundColor = "#EFE9DA"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

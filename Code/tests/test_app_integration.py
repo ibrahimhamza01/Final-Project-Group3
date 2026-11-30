@@ -23,9 +23,14 @@ from app.config import AppConfig, load_config, local_user_id, review_threshold  
 from app.contracts import parse_prediction  # noqa: E402
 from app.providers.inference import (ModelSetupError, RealInferenceProvider,  # noqa: E402
                                      adapt_inference_result, check_model_files, normalize_box)
+from app.photos import (parse_location, photo_path, save_photo,  # noqa: E402
+                        thumbnail_data_uri)
 from app.providers.observations import (ObservationProvider, capture_time,  # noqa: E402
                                         choose_observed_at, request_id)
 from app.species import SPECIES  # noqa: E402
+from app.views.collection import filter_species  # noqa: E402
+from app.views.history import filter_history, table_rows  # noqa: E402
+from app.views.profile import recent_discoveries  # noqa: E402
 
 try:
     from streamlit.testing.v1 import AppTest
@@ -288,6 +293,66 @@ class TestObservations(unittest.TestCase):
         self.assertEqual(choose_observed_at(NOW + timedelta(days=1), NOW), (NOW, "upload"))
 
 
+class TestPhotosAndLocation(unittest.TestCase):
+    def test_saved_photo_is_downsized_named_by_fingerprint_and_thumbnailed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = save_photo(tmp, "ab" * 32, Image.new("RGB", (4000, 3000), (10, 120, 30)))
+            self.assertEqual(ref, "ab" * 16 + ".jpg")
+            with Image.open(photo_path(tmp, ref)) as saved:
+                self.assertLessEqual(max(saved.size), 1280)
+            self.assertTrue(thumbnail_data_uri(tmp, ref).startswith("data:image/jpeg;base64,"))
+
+    def test_image_refs_cannot_escape_the_photo_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for ref in (None, "../secret.jpg", "x.jpg", "ab" * 16 + ".png"):
+                self.assertIsNone(photo_path(tmp, ref))
+                self.assertIsNone(thumbnail_data_uri(tmp, ref))
+            with self.assertRaises(ValueError):
+                save_photo(tmp, "not-hex", Image.new("RGB", (4, 4)))
+
+    def test_location_is_optional_but_complete_and_in_range(self):
+        self.assertEqual(parse_location(None, None), (None, None))
+        self.assertEqual(parse_location(38.9, -77.05), (38.9, -77.05))
+        for bad in ((38.9, None), (None, -77.0), (91, 0), (0, -181)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_location(*bad)
+
+
+class TestPageHelpers(unittest.TestCase):
+    def entries(self):
+        return [{"class_id": c, "discovered": c in (1, 17)} for c in range(25)]
+
+    def test_collection_search_group_and_discovery_filters(self):
+        names = lambda es: [SPECIES[e["class_id"]].common_name for e in es]  # noqa: E731
+        self.assertEqual(names(filter_species(self.entries(), "heron")), ["Great Blue Heron"])
+        self.assertEqual(names(filter_species(self.entries(), "procyon")), ["Raccoon"])
+        self.assertEqual(len(filter_species(self.entries(), group="Amphibian")), 2)
+        self.assertEqual(names(filter_species(self.entries(), show="Discovered")),
+                         ["Great Blue Heron", "Raccoon"])
+        self.assertEqual(len(filter_species(self.entries(), show="Not yet discovered")), 23)
+
+    def test_history_filters_and_hidden_coordinates(self):
+        rows = [{"class_id": 0, "status": "VERIFIED", "latitude": 38.9, "outcome": "NO_XP"},
+                {"class_id": 2, "status": "NEEDS_REVIEW", "latitude": None,
+                 "outcome": "PENDING_REVIEW"}]
+        self.assertEqual(len(filter_history(rows)), 2)
+        self.assertEqual(filter_history(rows, class_ids=[2]), rows[1:])
+        self.assertEqual(filter_history(rows, statuses=["VERIFIED"]), rows[:1])
+        self.assertEqual(filter_history(rows, [0], ["NEEDS_REVIEW"]), [])
+        for row in rows:
+            row.update(observed_at="2026-11-01T10:00:00+00:00", confidence=0.9, xp_awarded=0,
+                       encounter_id=None, image_ref=None)
+        table = table_rows(rows, Path("unused"))
+        self.assertEqual([r["Location"] for r in table], ["📍 Shared", "—"])
+        self.assertNotIn("38.9", json.dumps(table))  # precise coordinates never displayed
+
+    def test_recent_discoveries_only_first_discoveries(self):
+        rows = [{"outcome": o} for o in ("NO_XP", "FIRST_DISCOVERY", "PENDING_REVIEW",
+                                         "FIRST_DISCOVERY", "FIRST_DISCOVERY")]
+        self.assertEqual(len(recent_discoveries(rows, limit=2)), 2)
+        self.assertTrue(all(r["outcome"] == "FIRST_DISCOVERY" for r in recent_discoveries(rows)))
+
+
 @unittest.skipIf(AppTest is None, "Streamlit not installed (pip install -r app/requirements.txt)")
 class TestUiStates(unittest.TestCase):
     def setUp(self):
@@ -326,7 +391,8 @@ class TestUiStates(unittest.TestCase):
     def test_identify_records_once_across_reruns(self):
         at = self.identify(self.app(scenario="One animal"))
         self.assertIn("Found 1 animal", self.text(at.subheader))
-        self.assertIn("Verified", self.text(at.success))
+        self.assertIn("✅ Verified", self.text(at.markdown))
+        self.assertIn("New in your collection: Raccoon", self.text(at.success))
         self.assertIn("+100 XP", self.text(at.markdown))
         with patch.dict(os.environ, self.env):
             at.run()  # a Streamlit rerun must not record again
@@ -358,9 +424,52 @@ class TestUiStates(unittest.TestCase):
         self.identify(self.app(scenario="One animal"))
         at = self.app(page="Collection")
         self.assertIn("100", self.text(at.metric))
-        self.assertIn("✅ **Raccoon**", self.text(at.markdown))
+        self.assertIn("<span class='wq-species'>Raccoon</span>", self.text(at.markdown))
+        self.assertIn("wq-locked'>Mallard", self.text(at.markdown))  # undiscovered, still named
         at = self.app(page="History")
         self.assertEqual(len(at.dataframe), 1)
+        photo = at.dataframe[0].value["Photo"][0]
+        self.assertTrue(photo.startswith("data:image/jpeg;base64,"))  # kept photo thumbnail
+        self.assertEqual(len(list((self.tmp / "demo_photos").glob("*.jpg"))), 1)
+
+    def test_incomplete_location_is_rejected_before_saving(self):
+        at = self.app(scenario="One animal")
+        with patch.dict(os.environ, self.env):
+            at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
+            at.number_input(key="lat").set_value(38.9).run()
+            at.button[0].click().run()
+        self.assertIn("Enter both latitude and longitude", self.text(at.error))
+        self.assertEqual(self.app(page="Profile").metric[2].value, "0")  # no observations
+
+    def test_location_and_no_photo_copy(self):
+        at = self.app(scenario="One animal")
+        with patch.dict(os.environ, self.env):
+            at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
+            at.number_input(key="lat").set_value(38.9).run()
+            at.number_input(key="lon").set_value(-77.05).run()
+            at.checkbox(key="keep").uncheck().run()
+            at.button[0].click().run()
+        self.assertIn("location shared", self.text(at.caption))
+        self.assertFalse((self.tmp / "demo_photos").exists())
+        history = self.app(page="History").dataframe[0].value
+        self.assertEqual(history["Location"][0], "📍 Shared")
+        self.assertIsNone(history["Photo"][0])
+
+    def test_profile_collection_search_and_history_filters(self):
+        self.identify(self.app(scenario="One animal"))
+        at = self.app(page="Profile")
+        self.assertIn("100", self.text(at.metric))
+        self.assertIn("Recent discoveries", self.text(at.subheader))
+        self.assertIn("Raccoon", self.text(at.markdown))
+        at = self.app(page="Collection")
+        with patch.dict(os.environ, self.env):
+            at.text_input(key="search").input("heron").run()
+        self.assertIn("Great Blue Heron", self.text(at.markdown))
+        self.assertNotIn("Raccoon</span>", self.text(at.markdown))
+        at = self.app(page="History")
+        with patch.dict(os.environ, self.env):
+            at.multiselect(key="history_status").select("NEEDS_REVIEW").run()
+        self.assertIn("No observations match", self.text(at.info))
 
     def test_real_mode_without_models_explains_setup(self):
         env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp),
