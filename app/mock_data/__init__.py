@@ -1,10 +1,12 @@
-"""Deterministic mock providers so the UI runs without models or a database."""
+"""Deterministic mock inference so the UI runs without model weights (demo mode).
+
+Demo-mode observations are still recorded by the real ObservationService, in a separate
+demo database, so XP and the collection behave exactly as in real mode.
+"""
 
 import hashlib
 import json
 from pathlib import Path
-
-from ..species import SPECIES
 
 DATA_DIR = Path(__file__).resolve().parent
 SCENARIOS = ("single", "multiple", "uncertain", "no_animal", "error")
@@ -36,65 +38,9 @@ class MockInferenceProvider:
         self.responses = {k: v for k, v in _load("sample_responses.json").items()
                           if not k.startswith("_")}
 
-    def predict(self, image_bytes: bytes, filename: str = "", scenario: str = None) -> dict:
+    def predict(self, image_bytes: bytes, filename: str = "", scenario: str = None,
+                image=None) -> dict:
         scenario = scenario or choose_scenario(image_bytes, filename)
         if scenario not in self.responses:
             raise KeyError(f"Unknown mock scenario {scenario!r}")
         return json.loads(json.dumps(self.responses[scenario]))  # independent copy
-
-
-class MockObservationProvider:
-    """Stands in for ObservationService (issue #12): same method names and output shapes."""
-
-    def __init__(self):
-        self.profile = _load("sample_profile.json")
-        self.user_id = self.profile["user_id"]
-
-    def history(self, user_id=None, limit=50):
-        rows = []
-        for raw in self.profile["history"][:limit]:
-            row = dict(raw)
-            row["user_id"] = self.user_id
-            row["species"] = SPECIES[row["class_id"]].scientific_name
-            rows.append(row)
-        return rows
-
-    def collection(self, user_id=None):
-        species = []
-        history = self.history(limit=None)
-        for sp in SPECIES:
-            mine = [h for h in history if h["class_id"] == sp.class_id]
-            verified = [h for h in mine if h["status"] == "VERIFIED"]
-            times = sorted(h["observed_at"] for h in verified)
-            species.append({
-                "class_id": sp.class_id,
-                "species": sp.scientific_name,
-                "discovered": bool(verified),
-                "verified_observations": len(verified),
-                "pending_review": sum(h["status"] == "NEEDS_REVIEW" for h in mine),
-                "encounters": len({h["encounter_id"] for h in verified}),
-                "first_seen": times[0] if times else None,
-                "last_seen": times[-1] if times else None,
-                "best_confidence": max((h["confidence"] for h in verified), default=None),
-            })
-        discovered = sum(s["discovered"] for s in species)
-        return {"user_id": self.user_id, "discovered": discovered,
-                "total_species": len(SPECIES), "progress": discovered / len(SPECIES),
-                "species": species}
-
-    def summary(self, user_id=None):
-        history = self.history(limit=None)
-        collection = self.collection()
-        count = lambda status: sum(h["status"] == status for h in history)  # noqa: E731
-        return {
-            "user_id": self.user_id,
-            "total_xp": self.profile["total_xp"],
-            "discovered_species": collection["discovered"],
-            "total_species": collection["total_species"],
-            "observations": len(history),
-            "verified": count("VERIFIED"),
-            "needs_review": count("NEEDS_REVIEW"),
-            "rejected": count("REJECTED"),
-            "last_observed_at": history[0]["observed_at"] if history else None,
-        }
-    

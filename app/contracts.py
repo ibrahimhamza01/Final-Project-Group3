@@ -7,6 +7,7 @@ can replace the mock without changing the UI:
       "status": "ok" | "no_animal" | "error",
       "message": "optional text, required for errors",
       "is_mock": true,
+      "warnings": ["optional notes, e.g. one of two animals could not be classified"],
       "detections": [
         {
           "box": [x_min, y_min, x_max, y_max],      # normalized to 0..1
@@ -20,6 +21,8 @@ can replace the mock without changing the UI:
     }
 
 `parse_prediction` validates that dict and turns it into objects the UI renders.
+Whether an observation needs review is decided by the observation service, using the
+threshold in Code/configs/gamification.json, never by this module.
 """
 
 from dataclasses import dataclass
@@ -27,8 +30,6 @@ from typing import Optional
 
 from .species import SPECIES
 
-# Matches the provisional review threshold in Code/configs/gamification.json (#12).
-REVIEW_THRESHOLD = 0.70
 TOP_K = 3
 STATUSES = ("ok", "no_animal", "error")
 
@@ -55,10 +56,6 @@ class AnimalResult:
     def best(self) -> Guess:
         return self.top[0]
 
-    @property
-    def needs_review(self) -> bool:
-        return self.best.confidence < REVIEW_THRESHOLD
-
 
 @dataclass(frozen=True)
 class PredictionResult:
@@ -66,6 +63,7 @@ class PredictionResult:
     animals: tuple
     message: Optional[str]
     is_mock: bool
+    warnings: tuple = ()
 
 
 def _number(value, name, low=0.0, high=1.0):
@@ -123,11 +121,15 @@ def parse_prediction(response) -> PredictionResult:
         raise ResponseError(f"status must be one of {STATUSES}, got {status!r}")
     message = response.get("message")
     is_mock = bool(response.get("is_mock", False))
+    warnings = response.get("warnings", [])
+    if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
+        raise ResponseError("warnings must be a list of strings")
+    warnings = tuple(warnings)
 
     if status == "error":
         if not isinstance(message, str) or not message.strip():
             raise ResponseError("An error response needs a message")
-        return PredictionResult("error", (), message, is_mock)
+        return PredictionResult("error", (), message, is_mock, warnings)
 
     detections = response.get("detections", [])
     if not isinstance(detections, list):
@@ -137,4 +139,4 @@ def parse_prediction(response) -> PredictionResult:
         raise ResponseError("status is no_animal but detections were returned")
     if not animals:
         status = "no_animal"
-    return PredictionResult(status, animals, message, is_mock)
+    return PredictionResult(status, animals, message, is_mock, warnings)
