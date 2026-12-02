@@ -1,0 +1,3 @@
+# Preserve LF line endings for frozen manifest and checksum verification across OSes.
+Code/configs/dataset_manifest.csv text eol=lf
+Code/configs/dataset_manifest.sha256 text eol=lf
