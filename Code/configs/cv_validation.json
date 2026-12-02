@@ -1,0 +1,9 @@
+{
+  "experiments": [
+    {"id": "full_image", "threshold": null, "padding": 0},
+    {"id": "crop_t020_p000", "threshold": 0.20, "padding": 0},
+    {"id": "crop_t010_p000", "threshold": 0.10, "padding": 0},
+    {"id": "crop_t030_p000", "threshold": 0.30, "padding": 0},
+    {"id": "crop_t020_p015", "threshold": 0.20, "padding": 0.15}
+  ]
+}

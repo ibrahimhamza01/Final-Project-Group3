@@ -73,10 +73,14 @@ class MegaDetector:
 
     def detect(self, image: ImageSource) -> list[Detection]:
         """Return every valid animal detection at or above the confidence threshold."""
+        return [detection for _, detection in self.detect_indexed(image)]
+
+    def detect_indexed(self, image: ImageSource) -> list[tuple[int, Detection]]:
+        """Return accepted detections with their original backend list indices."""
         source = prepare_image(image)
         predictions = _sparrow_predictions(source, self.confidence_threshold)
         detections = []
-        for prediction in predictions:
+        for index, prediction in enumerate(predictions):
             if prediction.label != "animal":
                 continue
             confidence = prediction.confidence
@@ -89,5 +93,5 @@ class MegaDetector:
                 continue
             box = _clip_box(coordinates, source.size, normalized=True)
             if box is not None:
-                detections.append(Detection("animal", confidence, box))
+                detections.append((index, Detection("animal", confidence, box)))
         return detections
