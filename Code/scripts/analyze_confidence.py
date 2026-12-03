@@ -200,7 +200,7 @@ def save_plots(output_dir, rows, rel_table, thr_table, recommended):
 
 
 def analyze(predictions, output_dir, target_accuracy=0.95, high_confidence=0.90,
-            thresholds=DEFAULT_THRESHOLDS, n_bins=10, plots=True):
+            thresholds=DEFAULT_THRESHOLDS, n_bins=10, plots=True, *, select_threshold=True, fixed_review_threshold=None):
     predictions = Path(predictions).resolve()
     output_dir = Path(output_dir).resolve()
     rows = load_rows(predictions)
@@ -213,8 +213,10 @@ def analyze(predictions, output_dir, target_accuracy=0.95, high_confidence=0.90,
 
     thr_table = threshold_table(rows, thresholds)
     rel_table, ece = reliability(rows, n_bins)
-    recommended = recommend_threshold(thr_table, target_accuracy)
+    recommended = recommend_threshold(thr_table, target_accuracy) if select_threshold else None
     policy_threshold = recommended["threshold"] if recommended else CURRENT_THRESHOLD
+    if fixed_review_threshold is not None:
+        policy_threshold = fixed_review_threshold
     confident = high_confidence_errors(rows, high_confidence)
     errors = [r for r in rows if not r["correct"]]
     correct = [r for r in rows if r["correct"]]
@@ -265,7 +267,7 @@ def analyze(predictions, output_dir, target_accuracy=0.95, high_confidence=0.90,
     if recommended:
         print(f"\nRecommended threshold for >= {target_accuracy:.0%} accepted accuracy: "
               f"{recommended['threshold']:.2f} (coverage {pct(recommended['coverage'])})")
-    else:
+    elif select_threshold:
         print(f"\nNo candidate threshold reaches {target_accuracy:.0%} accepted accuracy.")
     print(f"High-confidence errors (>= {high_confidence:.0%}): {len(confident)}")
     print(f"Wrote reports to {output_dir}")

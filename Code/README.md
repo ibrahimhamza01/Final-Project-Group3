@@ -76,6 +76,22 @@ Compare full-image EfficientNet-B0 recognition with MegaDetector crops on the fr
 
 See the [CV pipeline validation guide](docs/cv_pipeline_validation.md) for GPU and CPU commands, the experiment protocol, and measured results.
 
+## Adaptive CV inference (opt-in)
+
+`Code/scripts/predict_image_v2.py` loads the checkpoint and detector specified in
+`Code/configs/inference_v2.json` for adaptive localization. Use
+`Code/configs/identification_v2.json` to load the deeper fine-tuned classifier
+for an identification suggestion without detector initialization.
+
+```bash
+python Code/scripts/predict_image_v2.py --config Code/configs/identification_v2.json --image path/to/photo.jpg
+python Code/scripts/predict_image_v2.py --image path/to/photo.jpg --mode adaptive
+```
+
+See the [V2 experiment report](docs/cv_pipeline_improvement.md) for GPU setup,
+validation results, classifier continuation, crop preparation and detector
+comparison.
+
 ## Standalone Model Evaluation
 
 Evaluate saved classifier predictions with Python and Pillow. This workflow runs offline with a prediction CSV and the frozen class mapping.
