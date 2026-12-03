@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 from PIL import Image
 
-from wildquest.classifier.dataset import image_transforms
+from wildquest.classifier.dataset import LEGACY_PREPROCESSING, configured_transform, image_transforms
 from wildquest.classifier.model import build_model
 
 _CONFIG_DIR = Path(__file__).resolve().parents[3] / "configs"
@@ -102,7 +102,8 @@ def _load_checkpoint(path: Path) -> dict:
 class EfficientNetClassifier:
     """Load a local training checkpoint once and classify in-memory PIL crops."""
 
-    def __init__(self, checkpoint_path: str | Path, *, device: str | torch.device = "cpu"):
+    def __init__(self, checkpoint_path: str | Path, *, device: str | torch.device = "cpu",
+                 preprocessing_override: str | None = None):
         self._device = _resolve_device(device)
         path = Path(checkpoint_path)
         checkpoint = _load_checkpoint(path)
@@ -133,13 +134,20 @@ class EfficientNetClassifier:
         except RuntimeError as exc:
             raise ValueError(f"Incompatible EfficientNet-B0 model state in {path}: {exc}") from exc
         self._model = model.to(self._device).eval()
-        self._transform = image_transforms("val")
+        declared = checkpoint.get("preprocessing", LEGACY_PREPROCESSING)
+        self.preprocessing = declared if preprocessing_override is None else preprocessing_override
+        self._transform = (image_transforms("val") if self.preprocessing == LEGACY_PREPROCESSING
+                           else configured_transform("val", self.preprocessing))
         self.training_metadata = {
             key: checkpoint[key]
             for key in ("epoch", "stage", "last_unfrozen_blocks", "val_accuracy",
                         "val_loss", "config", "pretrained_weights")
             if key in checkpoint
         }
+
+    @property
+    def species(self):
+        return self._species
 
     def predict(self, crop: Image.Image) -> ClassificationResult:
         """Classify one already-extracted crop with the training validation transform."""
@@ -149,31 +157,46 @@ class EfficientNetClassifier:
         """Return full probabilities and the production Top-3 from one forward pass."""
         return self._predict(crop, include_probabilities=True)
 
-    def _predict(self, crop, *, include_probabilities):
+    def predict_batch(self, images) -> list[ProbabilityResult]:
+        """Evaluate a batch with the same preprocessing, class mapping and ranking."""
+        return self._predict_batch(images, include_probabilities=True)
+
+    def _input_tensor(self, crop):
         if not isinstance(crop, Image.Image):
             raise TypeError("Classifier crop must be a PIL image")
         if crop.width == 0 or crop.height == 0:
             raise ValueError("Classifier crop must have nonzero width and height")
         if crop.mode != "RGB":
             crop = crop.convert("RGB")
+        return self._transform(crop)
 
-        image = self._transform(crop).unsqueeze(0).to(self._device)
+    def _predict(self, crop, *, include_probabilities):
+        return self._predict_batch((crop,), include_probabilities=include_probabilities)[0]
+
+    def _predict_batch(self, images, *, include_probabilities):
+        tensors = [self._input_tensor(image) for image in images]
+        if not tensors:
+            return []
+        batch = torch.stack(tensors).to(self._device)
         with torch.inference_mode():
-            logits = self._model(image)
-            if (not isinstance(logits, torch.Tensor) or logits.shape != (1, _CLASS_COUNT)
+            logits = self._model(batch)
+            if (not isinstance(logits, torch.Tensor) or logits.shape != (len(tensors), _CLASS_COUNT)
                     or not logits.is_floating_point()):
                 raise RuntimeError(
-                    f"Classifier must return floating-point logits of shape (1, {_CLASS_COUNT})"
+                    f"Classifier must return floating-point logits of shape ({len(tensors)}, {_CLASS_COUNT})"
                 )
             if not torch.isfinite(logits).all():
                 raise RuntimeError("Classifier returned non-finite logits")
-            probabilities = logits[0].softmax(dim=0)
-            confidences, class_ids = probabilities.topk(3, sorted=True)
-            top3 = tuple(
-                SpeciesPrediction(class_id, self._species[class_id], confidence)
-                for class_id, confidence in zip(class_ids.tolist(), confidences.tolist())
-            )
-        classification = ClassificationResult(primary=top3[0], top3=top3)
-        if include_probabilities:
-            return ProbabilityResult(classification, tuple(probabilities.tolist()))
-        return classification
+            probabilities = logits.softmax(dim=1)
+            confidences, class_ids = probabilities.topk(3, dim=1, sorted=True)
+            scores = probabilities.tolist() if include_probabilities else [None] * len(tensors)
+            predictions = []
+            for ids, confidences_row, probabilities_row in zip(class_ids.tolist(), confidences.tolist(), scores):
+                top3 = tuple(
+                    SpeciesPrediction(class_id, self._species[class_id], confidence)
+                    for class_id, confidence in zip(ids, confidences_row)
+                )
+                classification = ClassificationResult(primary=top3[0], top3=top3)
+                predictions.append(ProbabilityResult(classification, tuple(probabilities_row))
+                                   if include_probabilities else classification)
+            return predictions

@@ -1,0 +1,13 @@
+{
+  "mode": "adaptive",
+  "checkpoint": "outputs/baselines/efficientnet_b0_v1/best.pt",
+  "device": "cuda:0",
+  "detector": {
+    "kind": "grounding_dino",
+    "bundle": "outputs/cv_improvement/grounding-dino-tiny",
+    "threshold": 0.35,
+    "text_threshold": 0.25,
+    "nms_iou": 0.50
+  },
+  "policy": {"padding": 0.15, "alpha": 0.50}
+}
