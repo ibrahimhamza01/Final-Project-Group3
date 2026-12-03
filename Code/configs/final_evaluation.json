@@ -1,0 +1,22 @@
+{
+  "run_id": null,
+  "final_model_selected": false,
+  "checkpoint": "outputs/baselines/efficientnet_b0_v1/best.pt",
+  "checkpoint_sha256": null,
+  "manifest": "Code/configs/dataset_manifest.csv",
+  "class_mapping": "Code/configs/class_mapping.json",
+  "output_root": "outputs/final_evaluation",
+  "batch_size": 64,
+  "num_workers": 2,
+  "device": "auto",
+  "seed": 42,
+  "review_threshold": null,
+  "high_confidence": 0.9,
+  "examples_per_figure": 8,
+  "bootstrap_resamples": 1000,
+  "pipeline": {
+    "detector_bundle": null,
+    "detector_threshold": 0.2,
+    "detector_device": "cpu"
+  }
+}

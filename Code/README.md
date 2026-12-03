@@ -80,6 +80,17 @@ python Code/scripts/evaluate_predictions.py \
 
 See the [model evaluation guide](docs/model_evaluation.md) for the CSV contract, metric definitions, report formats, and a synthetic example.
 
+## Final Held-Out Evaluation
+
+Evaluate the final selected classifier (or the full CV pipeline) and compare the general and DMV test splits. Held-out splits are refused unless the model and `Code/configs/final_evaluation.json` are frozen and `--confirm-held-out <split>` is passed. During development, use `--split val` or the synthetic demo:
+
+```bash
+python Code/scripts/evaluate_final_model.py --synthetic-demo
+python -m unittest Code/tests/test_final_evaluation.py -v
+```
+
+See the [final evaluation guide](docs/final_evaluation.md) for the protection rules, metric definitions, outputs, and the formal evaluation checklist.
+
 ## Observations and XP
 
 Record classified animals in SQLite, build each user's species collection, and award XP with encounter deduplication. Standard library only; rules live in `Code/configs/gamification.json`.
