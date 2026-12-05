@@ -72,7 +72,8 @@ def main():
         st.error(f"WildQuest could not create its data folder {config.data_dir} ({exc}). "
                  "Choose a writable folder with --data-dir.")
         return
-    observations = ObservationProvider(config.db_path, config.gamification_config, user_id)
+    observations = ObservationProvider(config.db_path, config.gamification_config, user_id,
+                                       is_mock=config.is_mock)
     try:
         page, scenario = sidebar(observations, config)
         if config.is_mock:
@@ -88,7 +89,7 @@ def main():
             profile.render(config, observations)
     except StorageError as exc:
         st.error(f"⚠️ {exc}")
-        st.caption("Nothing was changed. Fix the problem above, then reload the page.")
+        st.caption("Once the journal is available, reload to check your saved observations.")
 
 
 main()

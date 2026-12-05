@@ -16,6 +16,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image
+from wildquest.observations import ObservationError, RequestConflictError
+from wildquest.observations.models import ObservationEvent
+
+from app.species import SPECIES
 
 EXIF_IFD = 0x8769
 DATETIME_ORIGINAL = 0x9003
@@ -36,10 +40,14 @@ def photo_fingerprint(image_bytes: bytes) -> str:
 
 
 def request_id(user_id: str, fingerprint: str, detection_index: int) -> str:
-    """Stable per user, photo and detected animal, so reruns, retries and re-uploads never
-    double-count. ``detection_index`` is the animal's position in the detector output, not
-    its position among the animals that happened to be classified successfully."""
-    return f"{user_id}:{fingerprint[:32]}:{detection_index}"
+    """The legacy request ID format, retained for compatibility."""
+    return f"{legacy_request_range(user_id, fingerprint)[0]}{detection_index}"
+
+
+def legacy_request_range(user_id, fingerprint):
+    """Bounds for selecting a literal legacy prefix with a parameterized SQL range."""
+    stem = f"{user_id}:{fingerprint[:32]}"
+    return stem + ":", stem + ";"
 
 
 def capture_time(image_bytes: bytes):
@@ -85,18 +93,17 @@ def storage_message(db_path, exc) -> str:
 class ObservationProvider:
     """Reads and writes one local profile's observations in a SQLite database."""
 
-    def __init__(self, db_path, gamification_config, user_id: str):
+    def __init__(self, db_path, gamification_config, user_id: str, *, is_mock=False):
         self.db_path = db_path
         self.gamification_config = gamification_config
         self.user_id = user_id
+        self.is_mock = is_mock
 
     @contextmanager
     def _service(self):
         """An open ObservationService. Any database or file failure, while opening or
         during the operation, is raised as StorageError with a readable message."""
         from wildquest.gamification import GamificationConfig, ObservationService
-        from wildquest.observations import ObservationError
-
         try:
             service = ObservationService(self.db_path,
                                          GamificationConfig.load(self.gamification_config))
@@ -118,43 +125,91 @@ class ObservationProvider:
 
         return GamificationConfig.load(self.gamification_config).review_threshold
 
+    @property
+    def max_future_skew_minutes(self) -> float:
+        from wildquest.gamification import GamificationConfig
+
+        try:
+            return GamificationConfig.load(self.gamification_config).max_future_skew_minutes
+        except (OSError, ValueError) as exc:
+            raise StorageError(storage_message(self.db_path, exc)) from exc
+
     # ----- writes -----------------------------------------------------------------
+
+    def initialize(self):
+        """Ensure the authoritative observation schema exists before app tables reference it."""
+        with self._service():
+            pass
+
+    def record_event(self, event):
+        """Record the exact persisted event and preserve request conflicts."""
+        event = ObservationEvent.from_dict(event, len(SPECIES))
+        if event.user_id != self.user_id:
+            raise RequestConflictError("Observation belongs to a different profile.")
+        with self._service() as service:
+            result = service.record(event)
+            canonical = service.store.get_by_request_id(event.request_id)
+            self._check_event(event, result.observation, canonical.id if canonical else None)
+            return self._outcome(result.observation, result.outcome.value, result.xp_awarded,
+                                 result.new_species, result.total_xp)
+
+    def recorded_event(self, event, observation_id):
+        """Restore current journal status, checking the link against the frozen event."""
+        event = ObservationEvent.from_dict(event, len(SPECIES))
+        with self._service() as service:
+            observation = service.store.get_by_request_id(event.request_id)
+            self._check_event(event, observation, observation_id)
+            if event.user_id != self.user_id:
+                raise RequestConflictError("Observation belongs to a different profile.")
+            return self._outcome(observation, "DUPLICATE_REQUEST", 0, False,
+                                 service.total_xp(self.user_id))
+
+    @staticmethod
+    def _check_event(event, observation, observation_id):
+        if (observation is None or observation.id != observation_id
+                or observation.request_id != event.request_id or not observation.same_payload(event)):
+            raise RequestConflictError("The journal observation does not match this animal's request.")
 
     def record_photo(self, fingerprint, animals, observed_at, latitude=None, longitude=None,
                      image_ref=None):
-        """Record one observation per identified animal. Safe to call again for the same
-        photo: already-saved animals come back as DUPLICATE_REQUEST and earn nothing."""
-        from wildquest.observations import ObservationError, RequestConflictError
-
-        outcomes = []
+        """Compatibility API for a legacy batch. Existing photos permit exact replays only."""
+        events = [
+            ObservationEvent.from_dict(
+                {"request_id": request_id(self.user_id, fingerprint, animal.detection_index),
+                 "user_id": self.user_id, "class_id": animal.best.class_id,
+                 "confidence": animal.best.confidence, "observed_at": observed_at,
+                 "latitude": latitude, "longitude": longitude, "image_ref": image_ref},
+                len(SPECIES),
+            )
+            for animal in animals
+        ]
+        if len({event.request_id for event in events}) != len(events):
+            raise RequestConflictError("Two animals use the same legacy request ID.")
+        prefix, _ = legacy_request_range(self.user_id, fingerprint)
         with self._service() as service:
-            for index, animal in enumerate(animals):
-                rid = request_id(self.user_id, fingerprint, animal.detection_index)
-                event = {"request_id": rid, "user_id": self.user_id,
-                         "class_id": animal.best.class_id, "confidence": animal.best.confidence,
-                         "observed_at": observed_at, "latitude": latitude,
-                         "longitude": longitude, "image_ref": image_ref}
-                try:
-                    result = service.record(event)
-                    outcomes.append(self._outcome(index, result.observation, result.outcome.value,
-                                                  result.xp_awarded, result.new_species))
-                except RequestConflictError:
-                    # Same photo submitted earlier with different details (e.g. a new
-                    # upload time): keep the original observation, award nothing.
-                    existing = service.store.get_by_request_id(rid)
-                    outcomes.append(self._outcome(index, existing, "DUPLICATE_REQUEST", 0, False))
-                except ObservationError as exc:
-                    outcomes.append({"index": index, "error": str(exc)})
+            existing = {row.request_id: row for row in service.history(self.user_id, None)
+                        if row.request_id.startswith(prefix)}
+            if existing and any(
+                    event.request_id not in existing
+                    or not existing[event.request_id].same_payload(event) for event in events):
+                raise RequestConflictError("This legacy photo has a different or incomplete "
+                                           "observation payload and cannot be safely retried.")
+            outcomes = []
+            for index, event in enumerate(events):
+                result = service.record(event)
+                outcome = self._outcome(result.observation, result.outcome.value, result.xp_awarded,
+                                        result.new_species, result.total_xp)
+                outcomes.append(dict(outcome, index=index))
             total = service.total_xp(self.user_id)
         for outcome in outcomes:
             outcome["total_xp"] = total
         return outcomes
 
     @staticmethod
-    def _outcome(index, observation, outcome, xp, new_species):
-        return {"index": index, "observation_id": observation.id,
+    def _outcome(observation, outcome, xp, new_species, total_xp):
+        return {"request_id": observation.request_id, "observation_id": observation.id,
                 "status": observation.status.value, "outcome": outcome, "xp_awarded": xp,
-                "new_species": new_species, "class_id": observation.class_id,
+                "new_species": new_species, "class_id": observation.class_id, "total_xp": total_xp,
                 "reason": None if xp else ZERO_XP_REASONS.get(outcome), "error": None}
 
     # ----- reads ------------------------------------------------------------------

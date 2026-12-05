@@ -10,8 +10,10 @@ import os
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 from PIL import Image
@@ -33,6 +35,9 @@ from app.species import SPECIES  # noqa: E402
 from app.views.collection import filter_species  # noqa: E402
 from app.views.history import filter_history, table_rows  # noqa: E402
 from app.views.profile import recent_discoveries  # noqa: E402
+from Code.tests.test_identification_sessions import (FakeClassifier, FakeDetector, fake_photo,
+                                                    fake_provider)  # noqa: E402
+from wildquest.observations import RequestConflictError  # noqa: E402
 
 try:
     from streamlit.testing.v1 import AppTest
@@ -108,26 +113,6 @@ def crop_failure(index):
             "detection_index": index}
 
 
-class FlakyPipeline:
-    """First call: the first of two animals fails to crop (partial). Later calls: both work.
-
-    The raccoon is detector animal 1 in every call; only the list position changes.
-    """
-
-    def __init__(self):
-        self.calls = 0
-
-    def predict(self, image):
-        self.calls += 1
-        w, h = image.size
-        raccoon = pipeline_prediction(17, 0.95, box=(w // 2, 0, w, h))
-        mallard = pipeline_prediction(0, 0.90, box=(0, 0, w // 2, h))
-        if self.calls == 1:
-            return FakeResult(pipeline_result("partial", [raccoon], [crop_failure(0)],
-                                              size=image.size))
-        return FakeResult(pipeline_result("ok", [mallard, raccoon], size=image.size))
-
-
 class TestInferenceAdapter(unittest.TestCase):
     def test_pixel_boxes_become_normalized_and_clamped(self):
         self.assertEqual(normalize_box([100, 75, 300, 300], (400, 300)), [0.25, 0.25, 0.75, 1.0])
@@ -194,7 +179,7 @@ class TestInferenceAdapter(unittest.TestCase):
 
 
 class TestStableDetectionIdentity(unittest.TestCase):
-    """An animal keeps its detector index, and request ID, whichever crops fail."""
+    """Adapter diagnostics and safe handling of legacy requests without a plan."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -228,27 +213,26 @@ class TestStableDetectionIdentity(unittest.TestCase):
         self.assertEqual(parse_prediction({"status": "ok", "detections": [base, base]})
                          .animals[1].detection_index, 1)  # mock responses: list position
 
-    def test_retry_after_partial_failure_links_each_animal_to_its_own_observation(self):
+    def test_reordered_external_retry_conflicts_before_adding_an_unmatched_slot(self):
         first = self.parsed("partial", [pipeline_prediction(17, 0.95)], [crop_failure(0)])
-        out1 = self.provider.record_photo("photo", first.animals, NOW)
-        self.assertEqual((out1[0]["class_id"], out1[0]["outcome"]), (17, "FIRST_DISCOVERY"))
-
-        retry = self.parsed("ok", [pipeline_prediction(0, 0.90), pipeline_prediction(17, 0.95)])
-        out2 = self.provider.record_photo("photo", retry.animals, NOW)
-        self.assertEqual([(o["class_id"], o["outcome"]) for o in out2],
-                         [(0, "FIRST_DISCOVERY"), (17, "DUPLICATE_REQUEST")])
-        self.assertEqual(out2[1]["observation_id"], out1[0]["observation_id"])
-        self.assertEqual(out2[-1]["total_xp"], 200)  # raccoon not rewarded twice
+        original = self.provider.record_photo("photo", first.animals, NOW)[0]
+        retry = self.parsed("ok", [pipeline_prediction(17, 0.95), pipeline_prediction(0, 0.90)])
+        with self.assertRaises(RequestConflictError):
+            self.provider.record_photo("photo", retry.animals, NOW)
         rows = self.provider.history()
-        self.assertEqual(sorted(r["class_id"] for r in rows), [0, 17])
-        self.assertEqual(len(rows), 2)
+        self.assertEqual([(row["class_id"], row["id"]) for row in rows],
+                         [(17, original["observation_id"])])
+        self.assertEqual(self.provider.summary()["total_xp"], 100)
 
-    def test_reverse_order_retry_also_stays_linked(self):
-        first = self.parsed("partial", [pipeline_prediction(0, 0.90)], [crop_failure(1)])
-        self.provider.record_photo("photo", first.animals, NOW)
-        retry = self.parsed("ok", [pipeline_prediction(0, 0.90), pipeline_prediction(17, 0.95)])
-        out = self.provider.record_photo("photo", retry.animals, NOW)
-        self.assertEqual([o["outcome"] for o in out], ["DUPLICATE_REQUEST", "FIRST_DISCOVERY"])
+    def test_legacy_partial_batch_cannot_extend_even_when_indices_appear_to_match(self):
+        for saved, failed in ((0, 1), (17, 0)):
+            with self.subTest(saved=saved):
+                first = self.parsed("partial", [pipeline_prediction(saved, 0.90)],
+                                    [crop_failure(failed)])
+                self.provider.record_photo(str(saved), first.animals, NOW)
+                retry = self.parsed("ok", [pipeline_prediction(0, 0.90), pipeline_prediction(17, 0.90)])
+                with self.assertRaises(RequestConflictError):
+                    self.provider.record_photo(str(saved), retry.animals, NOW)
         self.assertEqual(self.provider.summary()["observations"], 2)
 
 
@@ -294,6 +278,19 @@ class TestConfig(unittest.TestCase):
             self.assertTrue(first.startswith("local-"))
             self.assertEqual(local_user_id(config), first)
 
+    def test_concurrent_initial_profile_creation_uses_one_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = AppConfig(data_dir=Path(tmp))
+            barrier = Barrier(2)
+
+            def create():
+                barrier.wait(timeout=5)
+                return local_user_id(config)
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                ids = list(executor.map(lambda _: create(), range(2)))
+            self.assertEqual(ids, [local_user_id(config)] * 2)
+
 
 class TestObservations(unittest.TestCase):
     def setUp(self):
@@ -315,9 +312,9 @@ class TestObservations(unittest.TestCase):
         rerun = self.record(self.provider, "photo-a", [(17, 0.95)], NOW - timedelta(hours=1))[0]
         self.assertEqual((rerun["outcome"], rerun["xp_awarded"], rerun["total_xp"]),
                          ("DUPLICATE_REQUEST", 0, 100))
-        reupload = self.record(self.provider, "photo-a", [(17, 0.95)], NOW)[0]  # new time
-        self.assertEqual((reupload["outcome"], reupload["xp_awarded"]), ("DUPLICATE_REQUEST", 0))
-        self.assertIn("already recorded", reupload["reason"])
+        self.assertIn("already recorded", rerun["reason"])
+        with self.assertRaises(RequestConflictError):
+            self.record(self.provider, "photo-a", [(17, 0.95)], NOW)  # changed time
         self.assertEqual(self.provider.summary()["observations"], 1)
 
     def test_encounters_and_zero_xp_reasons(self):
@@ -344,13 +341,13 @@ class TestObservations(unittest.TestCase):
         self.assertEqual(provider.review_threshold, 0.5)
         self.assertEqual(self.record(provider, "p1", [(5, 0.6)], NOW)[0]["status"], "VERIFIED")
 
-    def test_multiple_animals_and_partial_retry(self):
-        first = self.record(self.provider, "pond", [(0, 0.9)], NOW)
+    def test_legacy_multiple_animals_and_exact_replay(self):
+        first = self.record(self.provider, "pond", [(0, 0.9), (2, 0.9)], NOW)
         retry = self.record(self.provider, "pond", [(0, 0.9), (2, 0.9)], NOW)
-        self.assertEqual([o["outcome"] for o in retry], ["DUPLICATE_REQUEST", "FIRST_DISCOVERY"])
+        self.assertEqual([o["outcome"] for o in retry], ["DUPLICATE_REQUEST", "DUPLICATE_REQUEST"])
         self.assertEqual(retry[-1]["total_xp"], 200)
         self.assertNotEqual(request_id("alex", "pond", 0), request_id("alex", "pond", 1))
-        self.assertEqual(first[0]["total_xp"], 100)
+        self.assertEqual(first[0]["total_xp"], 200)
 
     def test_location_is_optional_and_stored(self):
         self.record(self.provider, "p1", [(3, 0.9)], NOW)
@@ -398,7 +395,7 @@ class TestPhotosAndLocation(unittest.TestCase):
     def test_saved_photo_is_downsized_named_by_fingerprint_and_thumbnailed(self):
         with tempfile.TemporaryDirectory() as tmp:
             ref = save_photo(tmp, "ab" * 32, Image.new("RGB", (4000, 3000), (10, 120, 30)))
-            self.assertEqual(ref, "ab" * 16 + ".jpg")
+            self.assertEqual(ref, "ab" * 32 + ".jpg")
             with Image.open(photo_path(tmp, ref)) as saved:
                 self.assertLessEqual(max(saved.size), 1280)
             self.assertTrue(thumbnail_data_uri(tmp, ref).startswith("data:image/jpeg;base64,"))
@@ -581,9 +578,11 @@ class TestUiStates(unittest.TestCase):
 
     def test_retry_after_partial_result_keeps_first_animal_and_adds_second(self):
         env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp)}
-        pipeline = FlakyPipeline()
+        detector = FakeDetector(reverse_on_retry=True)
+        classifier = FakeClassifier(failures=(0,))
+        pipeline = fake_provider(detector, classifier).pipeline
         with patch("app.providers.inference.build_real_pipeline", return_value=pipeline):
-            at = self.identify(self.app(env), env=env)
+            at = self.identify(self.app(env), data=fake_photo(), env=env)
             self.assertIn("Found 1 animal", self.text(at.subheader), self.text(at.error))
             self.assertIn("detected animal 1", self.text(at.warning))
             self.assertEqual(self.text(at.sidebar.metric).split()[0], "100")
@@ -592,7 +591,8 @@ class TestUiStates(unittest.TestCase):
             with patch.dict(os.environ, env):
                 retry[0].click().run()
         self.assertFalse(at.exception, at.exception)
-        self.assertEqual(pipeline.calls, 2)
+        self.assertEqual(detector.calls, 1)
+        self.assertEqual(classifier.calls, {0: 2, 1: 1})
         self.assertIn("Found 2 animals", self.text(at.subheader))
         self.assertIn("1 already in your journal", self.text(at.markdown))
         self.assertIn("New in your collection: Mallard", self.text(at.success))
@@ -615,7 +615,7 @@ class TestUiStates(unittest.TestCase):
         self.assertIn("did not respond", self.text(at.error))  # still failing, still no crash
 
     def test_database_failure_while_saving_is_explained_and_retryable(self):
-        failing = patch.object(ObservationProvider, "record_photo",
+        failing = patch.object(ObservationProvider, "record_event",
                                side_effect=StorageError("Your observation journal could "
                                                         "not be saved (disk I/O error)."))
         at = self.app(scenario="One animal")
@@ -623,15 +623,64 @@ class TestUiStates(unittest.TestCase):
             at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
             at.button[0].click().run()
         self.assertFalse(at.exception, at.exception)
-        self.assertIn("not saved", self.text(at.error))
+        self.assertIn("could not be confirmed", self.text(at.error))
         self.assertIn("disk I/O error", self.text(at.error))
         with patch.dict(os.environ, self.env):
             [b for b in at.button if b.label == "🔄 Try again"][0].click().run()
         self.assertIn("+100 XP", self.text(at.markdown))
 
+    def test_middle_save_failure_displays_saved_and_unfinished_cards_after_restart(self):
+        env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp)}
+        detector, classifier = FakeDetector(slots=(0, 1, 2)), FakeClassifier()
+        pipeline = fake_provider(detector, classifier).pipeline
+        original_record = ObservationProvider.record_event
+
+        def record(observations, event):
+            if event["class_id"] == 17:
+                raise StorageError("disk I/O error")
+            return original_record(observations, event)
+
+        with patch("app.providers.inference.build_real_pipeline", return_value=pipeline), \
+                patch.object(ObservationProvider, "record_event", record):
+            first = self.identify(self.app(env), data=fake_photo(), env=env)
+        self.assertEqual(self.text(first.markdown).count("✅ Verified"), 2)
+        self.assertIn("Recorded 2 observations", self.text(first.markdown))
+        self.assertIn("disk I/O", self.text(first.error))
+        self.assertIn("Retry observation saving", self.text(first.caption))
+        self.assertEqual(self.text(first.sidebar.metric).split()[0], "200")
+
+        with patch("app.providers.inference.build_real_pipeline",
+                   side_effect=AssertionError("only storage is pending")):
+            recovered = self.identify(self.app(env), data=fake_photo(), env=env)
+        self.assertIn("2 already in your journal", self.text(recovered.markdown))
+        self.assertIn("New in your collection: Raccoon", self.text(recovered.success))
+        self.assertEqual(self.text(recovered.markdown).count("✅ Verified"), 3)
+        self.assertEqual(self.text(recovered.sidebar.metric).split()[0], "300")
+        self.assertEqual(detector.calls, 1)
+        self.assertEqual(classifier.calls, {0: 1, 1: 1, 2: 1})
+
+    def test_recording_conflict_displays_attention_without_a_badge(self):
+        with patch.object(ObservationProvider, "record_event",
+                          side_effect=RequestConflictError("Different journal payload")):
+            at = self.identify(self.app(scenario="One animal"))
+        self.assertIn("Observation conflict requires attention", self.text(at.error))
+        self.assertIn("Raccoon", self.text(at.markdown))
+        self.assertNotIn("✅ Verified", self.text(at.markdown))
+        self.assertNotIn("+100 XP", self.text(at.markdown))
+        self.assertFalse([b for b in at.button if b.label == "🔄 Try again"])
+
+    def test_completed_reupload_restores_journal_entry_with_no_new_award(self):
+        self.identify(self.app(scenario="One animal"))
+        reopened = self.identify(self.app(scenario="One animal"), name="renamed.jpg")
+        self.assertIn("This photo is already recorded", self.text(reopened.markdown))
+        self.assertIn("✅ Verified", self.text(reopened.markdown))
+        self.assertNotIn("+100 XP", self.text(reopened.markdown))
+        self.assertEqual(self.text(reopened.sidebar.metric).split()[0], "100")
+        self.assertEqual(len(self.app(page="History").dataframe[0].value), 1)
+
     def test_photo_copy_failure_still_saves_the_observation(self):
         at = self.app(scenario="One animal")
-        with patch("app.views.identify.save_photo", side_effect=OSError("disk full")), \
+        with patch("app.identification_sessions.save_photo", side_effect=OSError("disk full")), \
                 patch.dict(os.environ, self.env):
             at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
             at.button[0].click().run()
@@ -657,8 +706,9 @@ class TestUiStates(unittest.TestCase):
 
     def test_real_mode_with_fake_pipeline(self):
         env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp)}
-        with patch("app.providers.inference.build_real_pipeline", return_value=FakePipeline()):
-            at = self.identify(self.app(env), env=env)
+        pipeline = fake_provider(FakeDetector(), FakeClassifier(species=(17, 0), failures=(1,))).pipeline
+        with patch("app.providers.inference.build_real_pipeline", return_value=pipeline):
+            at = self.identify(self.app(env), data=fake_photo(), env=env)
         self.assertIn("Found 1 animal", self.text(at.subheader))
         self.assertIn("detected animal 2", self.text(at.warning))  # the partial failure
         self.assertIn("+100 XP", self.text(at.markdown))

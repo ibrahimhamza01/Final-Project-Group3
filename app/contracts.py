@@ -10,8 +10,8 @@ can replace the mock without changing the UI:
       "warnings": ["optional notes, e.g. one of two animals could not be classified"],
       "detections": [
         {
-          "detection_index": 0,                      # optional: the animal's position in the
-                                                     # detector output (stable across retries)
+          "detection_index": 0,                      # original detector position (diagnostic)
+          "animal_id": "…", "request_id": "…",        # required together for durable results
           "box": [x_min, y_min, x_max, y_max],      # normalized to 0..1
           "detector_confidence": 0.97,               # MegaDetector score
           "predictions": [                           # classifier output, any order
@@ -53,7 +53,9 @@ class AnimalResult:
     box: tuple            # (x_min, y_min, x_max, y_max), normalized
     detector_confidence: float
     top: tuple            # up to TOP_K Guess objects, highest confidence first
-    detection_index: int = 0  # position in the detector's output; identifies the animal
+    detection_index: int = 0
+    animal_id: str | None = None
+    request_id: str | None = None
 
     @property
     def best(self) -> Guess:
@@ -111,12 +113,18 @@ def _animal(raw, index):
     if isinstance(detection_index, bool) or not isinstance(detection_index, int) \
             or detection_index < 0:
         raise ResponseError(f"{where}.detection_index must be a non-negative integer")
+    animal_id, request_id = raw.get("animal_id"), raw.get("request_id")
+    if animal_id is not None or request_id is not None:
+        if not all(isinstance(value, str) and value.strip() for value in (animal_id, request_id)):
+            raise ResponseError(f"{where} needs both animal_id and request_id")
     return AnimalResult(
         box=_box(raw.get("box"), where),
         detector_confidence=_number(raw.get("detector_confidence"),
                                     f"{where}.detector_confidence"),
         top=tuple(guesses[:TOP_K]),
         detection_index=detection_index,
+        animal_id=animal_id,
+        request_id=request_id,
     )
 
 
@@ -146,8 +154,35 @@ def parse_prediction(response) -> PredictionResult:
     indices = [a.detection_index for a in animals]
     if len(set(indices)) != len(indices):
         raise ResponseError("detection_index values must be unique")
+    for field in ("animal_id", "request_id"):
+        values = [getattr(animal, field) for animal in animals if animal.animal_id is not None]
+        if values and (len(values) != len(animals) or len(set(values)) != len(values)):
+            raise ResponseError(f"{field} values must be present and unique for durable results")
     if status == "no_animal" and animals:
         raise ResponseError("status is no_animal but detections were returned")
     if not animals:
         status = "no_animal"
     return PredictionResult(status, animals, message, is_mock, warnings)
+
+
+def associate_outcomes(result: PredictionResult, outcomes) -> dict:
+    """Validate journal links before exposing any status badges or XP in the UI."""
+    animals = {animal.animal_id: animal for animal in result.animals if animal.animal_id}
+    matched, observation_ids = {}, set()
+    for outcome in outcomes:
+        animal_id = outcome.get("animal_id")
+        animal = animals.get(animal_id)
+        if animal is None or animal_id in matched or outcome.get("request_id") != animal.request_id:
+            raise ResponseError("Journal outcome does not match a unique identified animal")
+        if not outcome.get("error"):
+            obs_id = outcome.get("observation_id")
+            class_id = outcome.get("class_id")
+            if (type(obs_id) is not int or obs_id <= 0 or obs_id in observation_ids
+                    or type(class_id) is not int or class_id != animal.best.class_id):
+                raise ResponseError("Journal observation does not match the identified animal")
+            if outcome.get("outcome") == "DUPLICATE_REQUEST" and (
+                    outcome.get("xp_awarded") != 0 or outcome.get("new_species")):
+                raise ResponseError("A duplicate journal request cannot award XP")
+            observation_ids.add(obs_id)
+        matched[animal_id] = outcome
+    return matched

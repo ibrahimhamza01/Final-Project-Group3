@@ -13,7 +13,7 @@ from PIL import Image
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from app.contracts import ResponseError, parse_prediction  # noqa: E402
+from app.contracts import ResponseError, associate_outcomes, parse_prediction  # noqa: E402
 from app.mock_data import SCENARIOS, MockInferenceProvider, choose_scenario  # noqa: E402
 from app.render import ImageLoadError, draw_boxes, load_image  # noqa: E402
 
@@ -76,6 +76,41 @@ class TestParsePrediction(unittest.TestCase):
         for response in bad:
             with self.subTest(response=response), self.assertRaises(ResponseError):
                 parse_prediction(response)
+
+
+class TestDurableAnimalContract(unittest.TestCase):
+    def setUp(self):
+        self.detections = [dict(detection([(17, 0.92)]), animal_id=f"animal-{i}",
+                                request_id=f"request-{i}") for i in range(2)]
+        self.response = {"status": "ok", "detections": self.detections}
+        self.result = parse_prediction(self.response)
+
+    def outcome(self, index, **overrides):
+        return dict({"animal_id": f"animal-{index}", "request_id": f"request-{index}",
+                     "observation_id": index + 1, "class_id": 17, "status": "VERIFIED",
+                     "outcome": "DUPLICATE_REQUEST", "xp_awarded": 0, "new_species": False},
+                    **overrides)
+
+    def test_durable_ids_required_together_and_must_be_unique(self):
+        for field in ("animal_id", "request_id"):
+            for value in (None, "", self.detections[0][field]):
+                detections = [self.detections[0], dict(self.detections[1], **{field: value})]
+                with self.subTest(field=field, value=value), self.assertRaises(ResponseError):
+                    parse_prediction(dict(self.response, detections=detections))
+
+    def test_outcomes_follow_identity_even_when_reordered_or_missing(self):
+        reordered = [self.outcome(1), self.outcome(0)]
+        matched = associate_outcomes(self.result, reordered)
+        self.assertEqual(matched["animal-0"]["observation_id"], 1)
+        self.assertEqual(matched["animal-1"]["observation_id"], 2)
+        self.assertNotIn("animal-0", associate_outcomes(self.result, reordered[:1]))
+
+    def test_unrelated_and_conflicting_outcomes_are_rejected(self):
+        for wrong in (self.outcome(1, animal_id="unknown"), self.outcome(1, request_id="request-0"),
+                      self.outcome(1, class_id=0), self.outcome(1, observation_id=1),
+                      self.outcome(1, xp_awarded=100), self.outcome(0)):
+            with self.subTest(wrong=wrong), self.assertRaises(ResponseError):
+                associate_outcomes(self.result, [self.outcome(0), wrong])
 
 
 class TestMockProviders(unittest.TestCase):

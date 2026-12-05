@@ -145,9 +145,11 @@ The review threshold (70% by default) is read from `Code/configs/gamification.js
 
 Each result card shows the species, its status and the XP first. The classifier and detector confidence and the top-3 alternatives are under **Confidence details**.
 
-If identification fails, or only some animals in a photo could be identified, a **🔄 Try again** button appears. Animals already saved are kept, and a retry never awards their XP twice. Each animal is identified by its position in the detector output, so a retry links every animal to its own observation.
+Each submission uses the full fingerprint of the original photo bytes. WildQuest saves its detection plan and assigns one permanent ID per animal before writing any journal entries. **Try again** retries only the unfinished stage. It runs detection again only if there is no plan, classifies unfinished crops from the saved boxes and retries journal saves with the exact original events. The result shows entries already recorded and animals still waiting to be classified or saved.
 
-If the database cannot be opened or written (for example, a read-only folder), the app shows the reason instead of crashing. If keeping a photo copy fails, the observation is still saved without the photo.
+After a restart, re-upload the same file and select **Identify animals**. The original capture or upload time, location and photo preference carry forward. Completed submissions display their existing observations without another XP award. A storage interruption after a journal commit is reconciled on retry. If two browser sessions submit the same file for the same profile, they use the first detection plan accepted by SQLite.
+
+If photo retention fails, the app explains the failure and uses an empty photo reference for the observation. The retry preserves that reference. If a photo was recorded by an older app version, use **History** to see the existing entries. The app cannot safely resume old partial submissions because their original boxes were never saved.
 
 In demo mode, **Demo settings** in the sidebar forces a result: one animal, several animals, uncertain, no animal, or service error.
 
@@ -157,7 +159,7 @@ Everything is local and Git-ignored, under `outputs/app/` (or `--data-dir`):
 
 | File | Contents |
 |---|---|
-| `wildquest.db` / `demo.db` | Observations, encounters and XP awards (SQLite) |
+| `wildquest.db` / `demo.db` | Observations, encounters, XP awards and resumable identification sessions (SQLite) |
 | `photos/` / `demo_photos/` | Downsized copies of kept photos (max 1280 px, JPEG) |
 | `profile.json` | This computer's local profile ID |
 
@@ -166,10 +168,9 @@ To start over, stop the app and delete `outputs/app/`.
 ## 6. Tests
 
 ```bash
-python -m unittest Code.tests.test_app_integration Code.tests.test_app_contract -v
+python -m unittest Code.tests.test_app_integration Code.tests.test_app_contract Code.tests.test_identification_sessions -v
 ```
 
-These 60 tests need no model files or images. They use fake pipelines, the mock provider and temporary databases, and run the app headlessly with Streamlit's `AppTest`. The "missing ScriptRunContext" log lines during the UI tests are expected.
+These tests need no model files or downloaded images. They use fake pipelines, the mock provider and temporary databases, and run the app headlessly with Streamlit's `AppTest`. The "missing ScriptRunContext" log lines during the UI tests are expected.
 
 To run the whole project suite: `python -m unittest discover -s Code/tests`. On Windows, a few tests in other modules fail unless the terminal runs as Administrator (symlink tests) and because SQLite keeps temporary files open during cleanup. These are environment limits, not app failures.
-

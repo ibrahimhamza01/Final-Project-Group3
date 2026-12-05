@@ -10,31 +10,35 @@ import base64
 import io
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 
 MAX_SIDE = 1280
 THUMB_SIDE = 96
-_REF = re.compile(r"^[0-9a-f]{32}\.jpg$")
+_REF = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{64})\.jpg")
 
 
 def save_photo(photo_dir, fingerprint: str, image: Image.Image) -> str:
     """Save a downsized JPEG named after the photo fingerprint; return its image_ref."""
-    ref = f"{fingerprint[:32]}.jpg"
-    if not _REF.match(ref):
+    ref = f"{fingerprint}.jpg"
+    if len(fingerprint) != 64 or not _REF.fullmatch(ref):
         raise ValueError("fingerprint must be a hexadecimal SHA-256 digest")
     path = Path(photo_dir) / ref
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         copy = image.convert("RGB")
         copy.thumbnail((MAX_SIDE, MAX_SIDE))
-        copy.save(path, format="JPEG", quality=85)
+        with TemporaryDirectory(dir=path.parent) as directory:
+            temporary = Path(directory) / ref
+            copy.save(temporary, format="JPEG", quality=85)
+            temporary.replace(path)
     return ref
 
 
 def photo_path(photo_dir, image_ref):
     """The saved photo for an image_ref, or None if it is missing or not ours."""
-    if not isinstance(image_ref, str) or not _REF.match(image_ref):
+    if not isinstance(image_ref, str) or not _REF.fullmatch(image_ref):
         return None
     path = Path(photo_dir) / image_ref
     return path if path.is_file() else None

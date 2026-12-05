@@ -18,11 +18,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-CODE_SRC = REPO_ROOT / "Code" / "src"
-if str(CODE_SRC) not in sys.path:
-    sys.path.insert(0, str(CODE_SRC))
+from app import REPO_ROOT
 
 MODES = ("real", "mock")
 ENV_PREFIX = "WILDQUEST_"
@@ -48,6 +46,14 @@ class AppConfig:
     @property
     def is_mock(self) -> bool:
         return self.mode == "mock"
+
+    @property
+    def inference_provenance(self) -> dict:
+        if self.is_mock:
+            return {"provider": "mock"}
+        return {"provider": "megadetector-v6+efficientnet-b0", "checkpoint": str(self.checkpoint),
+                "detector_bundle": str(self.detector_bundle), "detector_device": self.detector_device,
+                "classifier_device": self.classifier_device, "detector_threshold": self.detector_threshold}
 
     @property
     def db_path(self) -> Path:
@@ -102,16 +108,30 @@ def review_threshold(config: AppConfig) -> float:
 def local_user_id(config: AppConfig) -> str:
     """A stable local profile ID, created once and kept in outputs/app/profile.json."""
     path = config.profile_path
+    if user_id := _read_user_id(path):
+        return user_id
+    user_id = f"local-{uuid.uuid4().hex[:12]}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        candidate = Path(directory) / path.name
+        candidate.write_text(json.dumps({"user_id": user_id,
+                                         "created_at": datetime.now(timezone.utc).isoformat()},
+                                        indent=2) + "\n", encoding="utf-8")
+        try:
+            # Publish the complete profile without replacing another worker's profile.
+            path.hardlink_to(candidate)
+        except FileExistsError:
+            if existing := _read_user_id(path):
+                return existing
+            candidate.replace(path)
+    return user_id
+
+
+def _read_user_id(path):
     try:
         profile = json.loads(path.read_text(encoding="utf-8"))
-        user_id = profile.get("user_id")
+        user_id = profile.get("user_id") if isinstance(profile, dict) else None
         if isinstance(user_id, str) and user_id.strip():
             return user_id
     except (OSError, ValueError):
         pass
-    user_id = f"local-{uuid.uuid4().hex[:12]}"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"user_id": user_id,
-                                "created_at": datetime.now(timezone.utc).isoformat()},
-                               indent=2) + "\n", encoding="utf-8")
-    return user_id

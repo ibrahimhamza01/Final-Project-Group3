@@ -5,18 +5,15 @@ This document explains how the Streamlit app connects to the inference pipeline 
 ## Architecture
 
 ```
-photo ─► Identify page ─► InferenceProvider ─► InferencePipeline (#11)
-                │              (real or mock)     MegaDetector V6 → EfficientNet-B0
-                │                    │
-                │          adapt_inference_result()  pixel boxes → normalized boxes,
-                │                    │               partial → ok + warnings
-                │                    ▼
-                │            parse_prediction()    one validated contract (app/contracts.py)
-                │                    │
-                └──────────► ObservationProvider ─► ObservationService (#12) ─► SQLite
-                                     │                 status, encounters, XP
-                                     ▼
-                       Collection · History · Profile pages
+Photo bytes → Identify → durable submission and detection plan (SQLite)
+                           │                 ↑
+                           └─► Inference provider → detect once, classify saved crops
+                           │
+                           └─► immutable event → ObservationService → observations and XP
+                                    ↑                                      │
+                                    └──────────── request and observation IDs
+                                                                           ↓
+                                                             Collection · History · Profile
 ```
 
 | File | Role |
@@ -24,7 +21,9 @@ photo ─► Identify page ─► InferenceProvider ─► InferencePipeline (#1
 | `app/streamlit_app.py` | Shell: sidebar, navigation, demo banner, and the cached model loader |
 | `app/config.py` | `AppConfig`: defaults, then `WILDQUEST_*` environment variables, then CLI options |
 | `app/providers/inference.py` | Builds the real pipeline, checks model files, and adapts pipeline output to the UI contract |
-| `app/providers/observations.py` | Wraps `ObservationService`: request IDs, capture time, history with XP outcomes |
+| `app/providers/observations.py` | Submits frozen events to `ObservationService` and checks journal links |
+| `app/identification_sessions.py` | Resumes detection, classification and saving and assembles the results |
+| `app/identification_store.py` | Owns the versioned session tables and transactional state updates |
 | `app/contracts.py` | The single prediction contract shared by the real and mock providers |
 | `app/photos.py` | Optional photo retention, thumbnails and location validation |
 | `app/components/` | Theme additions, status badges, labels and formatting |
@@ -33,24 +32,15 @@ photo ─► Identify page ─► InferenceProvider ─► InferencePipeline (#1
 
 ## Design decisions
 
-**One contract, two providers.** Real and mock inference both return the dict format in `app/contracts.py`, and `parse_prediction()` validates it before anything is shown or stored. The pages do not know which provider is active. Pipeline statuses are mapped as follows: `no_detection` becomes `no_animal`; `partial` becomes `ok` with a warning for each failed crop; and an `error`, or a `partial` with no successful crops, becomes `error`.
+**Photo and animal identity.** The app identifies a submission by local profile and the full SHA-256 of the original upload bytes. Demo scenarios have separate identities in the demo database. The first usable detector result is published as a single plan with every valid half-open pixel box and a permanent animal ID for each box. All observation request IDs include the submission and animal IDs. The original detector index is kept for diagnostics. Two boxes of the same species have distinct identities and observations, and encounter rewards still come from the journal service.
 
-**Models load once.** `get_pipeline()` uses `st.cache_resource`, keyed on the full configuration, so Streamlit reruns never reload the models. Missing files raise `ModelSetupError` with the exact path and a `--mode mock` hint. The error appears on the Identify page instead of crashing the app.
+**Inference and result cards.** The shared pipeline exposes detection and per-box classification on the same oriented RGB pixels. The CLI still runs the whole pipeline and emits its original JSON format. Streamlit initializes models lazily and caches them by configuration. The app renders the persisted boxes on the oriented upload. The response contract checks unique animal and request IDs, and each card uses those IDs to show the matching journal status and XP.
 
-**Stable animal identities.** Each animal's request ID is `{user_id}:{sha256(photo)[:32]}:{detection_index}`. `detection_index` is the animal's position in MegaDetector's output, not its position among the animals that were classified successfully.
-- The pipeline lists successful predictions in detector order and reports every failed crop with its `detection_index`. `detector_indices()` in `app/providers/inference.py` recovers each prediction's detector index from those two lists.
-- Example: detector animal 0 fails to crop and animal 1 (a raccoon) is saved. On retry both succeed. The raccoon keeps ID `…:1` and comes back as `DUPLICATE_REQUEST`, and animal 0 is recorded as `…:0`. With list positions, the raccoon would have been `…:0` the first time and could have been linked to the wrong animal on retry.
-- Regression tests: `TestStableDetectionIdentity` (service level) and `test_retry_after_partial_result_keeps_first_animal_and_adds_second` (UI level). Both fail if the request ID goes back to list positions.
+**Retry and restart.** If detection fails before a plan exists, **Try again** retries the detector. A successful empty plan is a completed no-animal result. With a saved plan, retry classifies only unfinished crops using their original boxes. When classification succeeded and saving failed, the retry sends only unfinished journal events using the original user, species, confidence, UTC time, location and image reference. Re-upload the same bytes after a restart. A completed upload restores the results and current journal status without loading models or awarding XP.
 
-**XP cannot be farmed by repeating a request.**
-- Re-uploading the same photo returns `DUPLICATE_REQUEST` with 0 XP, even at a different upload time.
-- Results are cached in `st.session_state` per photo, so a page rerun never records twice.
+**Transactions and concurrency.** The app uses its own additive, versioned SQLite tables for submissions and animals. The existing version 1 journal schema, observation IDs, encounter relationships and XP ledger stay authoritative. Database locks are held only for short state changes. Concurrent workers can both attempt inference. The first persisted plan and the first successful classification for each animal win, and workers read the accepted state before recording. The journal transaction remains responsible for one observation per request and for awarding XP. If the journal commits before the app can save the observation link, a retry sends the identical event, receives a duplicate with zero new XP, and restores the link. A conflicting payload stays an explicit error and gets no badge or reward.
 
-**Retry.** A **🔄 Try again** button appears when identification fails, when some animals fail (`partial`), or when saving fails. A retry runs identification again and replaces the cached result. Already-saved animals come back as `DUPLICATE_REQUEST` with 0 XP ("1 already in your journal"), and only newly identified animals are added.
-
-**Storage errors.** `ObservationProvider` raises `StorageError` with the database path and a suggested fix whenever SQLite or the file system fails. The Identify page shows "identified but not saved" with **Try again**, and other pages show the message instead of a traceback. If keeping a photo copy fails, the observation is still saved without the photo and a notice explains why.
-
-**Only identified animals are stored.** `no_animal`, `error` and unreadable files save nothing: no observation and no photo.
+**Older journals.** If a photo has no session and matches a legacy request prefix, the app directs the user to the existing History entries. Old requests identified slots with a truncated fingerprint and did not persist the detection geometry. Legacy partial submissions stay as recorded, with their original journal rows and awards preserved.
 
 **Uncertain predictions stay pending.** The review threshold comes from `Code/configs/gamification.json` through `GamificationConfig`, so the UI text and the service always agree. Below the threshold an observation is `NEEDS_REVIEW`. It earns no XP, does not unlock the species, and is counted separately as "awaiting review".
 
@@ -58,12 +48,10 @@ photo ─► Identify page ─► InferenceProvider ─► InferencePipeline (#1
 
 **Privacy.**
 - Location is optional. It must be a complete, in-range latitude/longitude pair, and it is only used to separate encounters. The UI shows "📍 Shared" and never the coordinates.
-- Keeping a photo copy is optional and on by default. Copies are downsized to 1280 px and stored locally under `outputs/app/photos/`, named by fingerprint.
+- Keeping a photo copy is optional and on by default. Copies are downsized to 1280 px and stored locally under `outputs/app/photos/`. If retention fails, the app explains the failure and freezes the event with an empty image reference. Retrying the observation keeps that reference.
 - `photo_path()` only accepts names the app wrote itself, so a stored `image_ref` cannot point outside the photo folder.
 
 **Demo and real data are separate.** Demo mode uses `demo.db` and `demo_photos/` and shows a banner on every page.
-
-**Threading.** `ObservationService` opens a SQLite connection per operation, because Streamlit runs each session on its own thread.
 
 **Result cards.** Species, status badge and XP come first. Confidence bars, the top-3 table and detector confidence are inside a **Confidence details** expander.
 
@@ -71,24 +59,13 @@ photo ─► Identify page ─► InferenceProvider ─► InferencePipeline (#1
 
 ## Automated tests
 
-`Code/tests/test_app_integration.py` (48 tests) and `Code/tests/test_app_contract.py` (12 tests): 60 tests, all passing on Linux and Windows. They cover:
+The app contract, integration and identification-session suites use generated images, fake models, temporary SQLite databases and Streamlit AppTest. They cover detector reordering, failures at any crop position, storage interruptions before and after commit, concurrent workers, changed payload conflicts, legacy uploads and demo isolation. The existing inference and gamification suites also exercise the CLI and journal contracts.
 
-- the pipeline adapter: box normalization, all 25 class mappings, `partial`, `no_detection`, `error`
-- stable detection indices across partial failures and retries, in both orders
-- retry after a partial result, a service error and a database failure
-- unreadable database and photo-copy failures shown as messages, not crashes
-- configuration precedence, separation of the demo and real databases, and a stable local profile
-- observation recording:
-  - first discovery, duplicate request, same and new encounters
-  - pending review, persistence across restarts, profile separation
-- EXIF capture time and the fallback to upload time
-- photo saving, thumbnails, path safety and location validation
-- collection search and filters, history filters, and that coordinates are never displayed
-- headless UI runs of every page and state, including real mode with a fake pipeline and real mode with missing model files
+The reordered-detection regression starts with a failed Mallard crop and a saved Raccoon. The retry uses the original Mallard box and records one observation per species for 200 XP total. The fake detector would reverse its output on a second call, and the test asserts that it only runs once.
 
 ## Manual end-to-end test (real mode)
 
-Run on Windows 11, CPU only, with MegaDetector `MDV6-yolov10-e` and the `efficientnet_b0_v1` checkpoint.
+Original integration smoke test on Windows 11, CPU only, with MegaDetector `MDV6-yolov10-e` and the `efficientnet_b0_v1` checkpoint.
 
 | # | Scenario | Expected | Result |
 |---|---|---|---|
@@ -104,6 +81,9 @@ Run on Windows 11, CPU only, with MegaDetector `MDV6-yolov10-e` and the `efficie
 | 10 | Restart the app | XP, collection and history still present | ✅ |
 
 ## Known limitations
+
+- **Identity applies to one byte-for-byte submission.** Re-encoded or edited uploads start new submissions, as do different photos of the same individual animal.
+- **Unfinished classification needs the original upload and model settings.** The history JPEG is a downsized copy. Session provenance records model paths, devices and detector threshold, so keep the original model files in place. Saving already classified animals works without the models.
 
 - **Closed set of 25 species.** The classifier always picks one of the 25 DMV species, even for animals outside that list. In testing, a house cat was labelled Raccoon at 90% and verified. The confidence analysis in #14 shows the same pattern: 64 validation errors had high confidence. Raising `review_threshold` to 0.90, as #14 recommends, would send more of these to review. Rejecting out-of-set animals entirely needs an open-set or "other animal" class.
 - **No reviewer screen yet.** `NEEDS_REVIEW` observations are stored and shown but cannot be approved or rejected in the app.

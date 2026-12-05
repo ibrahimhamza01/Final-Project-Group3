@@ -5,6 +5,7 @@ The app never re-implements detection or classification. It loads the shared
 into the UI response format documented in ``app/contracts.py``.
 """
 
+from dataclasses import asdict
 from pathlib import Path
 
 STAGE_LABELS = {
@@ -33,7 +34,7 @@ def normalize_box(box_xyxy, oriented_size):
             _clamp(right / width), _clamp(bottom / height)]
 
 
-def _describe(error: dict) -> str:
+def describe_failure(error: dict) -> str:
     label = STAGE_LABELS.get(error.get("stage"), "Identification failed")
     index = error.get("detection_index")
     animal = f" (detected animal {index + 1})" if isinstance(index, int) else ""
@@ -46,9 +47,8 @@ def detector_indices(predictions, errors):
 
     The pipeline lists successful predictions in detector order and reports every failed
     crop with its ``detection_index``. Every detector index is therefore either a failure
-    or the next prediction, so the indices can be recovered even after a failed crop.
-    A prediction that already carries ``detection_index`` keeps it. These indices, not
-    list positions, identify an animal across retries.
+    or the next prediction. An explicit index takes precedence. These indices describe
+    this result only.
     """
     failed = {e.get("detection_index") for e in errors
               if isinstance(e.get("detection_index"), int)}
@@ -75,7 +75,7 @@ def adapt_inference_result(result: dict) -> dict:
     status = result.get("status")
     errors = result.get("errors") or []
     if status == "error":
-        message = _describe(errors[0]) if errors else "Identification failed."
+        message = describe_failure(errors[0]) if errors else "Identification failed."
         return {"status": "error", "message": message, "is_mock": False}
     if status == "no_detection":
         return {"status": "no_animal", "detections": [], "is_mock": False}
@@ -99,14 +99,30 @@ def adapt_inference_result(result: dict) -> dict:
                             for item in prediction["top3"]],
         })
     if not detections:  # partial with nothing usable
-        message = _describe(errors[0]) if errors else "No animal could be identified."
+        message = describe_failure(errors[0]) if errors else "No animal could be identified."
         return {"status": "error", "message": message, "is_mock": False}
     return {"status": "ok", "detections": detections, "is_mock": False,
-            "warnings": [_describe(error) for error in errors]}
+            "warnings": [describe_failure(error) for error in errors]}
 
 
 class RealInferenceProvider:
     """Runs the shared InferencePipeline on an already EXIF-oriented RGB image."""
+
+    is_mock = False
+
+    def detect_plan(self, image, scenario=None):
+        detections, errors = self.pipeline.detect_animals(image)
+        return detections, [asdict(error) for error in errors]
+
+    def classify_animal(self, image, index, detection, scenario=None):
+        from wildquest.inference import InferenceError
+
+        result = self.pipeline.classify_detection(image, detection, index)
+        if isinstance(result, InferenceError):
+            return None, asdict(result)
+        classification = result.classification
+        return ([{"class_id": item.class_id, "confidence": item.confidence}
+                 for item in classification.top3], None)
 
     def __init__(self, pipeline):
         self.pipeline = pipeline

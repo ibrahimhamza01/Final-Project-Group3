@@ -6,7 +6,11 @@ demo database, so XP and the collection behave exactly as in real mode.
 
 import hashlib
 import json
+from math import ceil, floor
 from pathlib import Path
+
+from app.contracts import parse_prediction
+from wildquest.detection import Detection
 
 DATA_DIR = Path(__file__).resolve().parent
 SCENARIOS = ("single", "multiple", "uncertain", "no_animal", "error")
@@ -34,6 +38,8 @@ def choose_scenario(image_bytes: bytes, filename: str = "") -> str:
 class MockInferenceProvider:
     """Stands in for the detection + classification backend (issue #11)."""
 
+    is_mock = True
+
     def __init__(self):
         self.responses = {k: v for k, v in _load("sample_responses.json").items()
                           if not k.startswith("_")}
@@ -44,3 +50,18 @@ class MockInferenceProvider:
         if scenario not in self.responses:
             raise KeyError(f"Unknown mock scenario {scenario!r}")
         return json.loads(json.dumps(self.responses[scenario]))  # independent copy
+
+    def detect_plan(self, image, scenario):
+        result = parse_prediction(self.predict(b"", scenario=scenario))
+        if result.status == "error":
+            return (), [{"stage": "detector", "message": result.message}]
+        w, h = image.size
+        plan = []
+        for animal in result.animals:
+            x0, y0, x1, y1 = animal.box
+            box = (floor(x0 * w), floor(y0 * h), ceil(x1 * w), ceil(y1 * h))
+            plan.append((animal.detection_index, Detection("animal", animal.detector_confidence, box)))
+        return tuple(plan), []
+
+    def classify_animal(self, image, index, detection, scenario):
+        return self.predict(b"", scenario=scenario)["detections"][index]["predictions"], None
