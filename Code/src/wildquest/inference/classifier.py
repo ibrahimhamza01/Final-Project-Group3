@@ -35,6 +35,14 @@ class ClassificationResult:
     top3: tuple[SpeciesPrediction, ...]
 
 
+@dataclass(frozen=True)
+class ProbabilityResult:
+    """Ranked predictions and unrounded softmax scores in frozen class order."""
+
+    classification: ClassificationResult
+    probabilities: tuple[float, ...]
+
+
 def _resolve_device(device: str | torch.device) -> torch.device:
     try:
         resolved = torch.device(device)
@@ -126,9 +134,22 @@ class EfficientNetClassifier:
             raise ValueError(f"Incompatible EfficientNet-B0 model state in {path}: {exc}") from exc
         self._model = model.to(self._device).eval()
         self._transform = image_transforms("val")
+        self.training_metadata = {
+            key: checkpoint[key]
+            for key in ("epoch", "stage", "last_unfrozen_blocks", "val_accuracy",
+                        "val_loss", "config", "pretrained_weights")
+            if key in checkpoint
+        }
 
     def predict(self, crop: Image.Image) -> ClassificationResult:
         """Classify one already-extracted crop with the training validation transform."""
+        return self._predict(crop, include_probabilities=False)
+
+    def predict_probabilities(self, crop: Image.Image) -> ProbabilityResult:
+        """Return full probabilities and the production Top-3 from one forward pass."""
+        return self._predict(crop, include_probabilities=True)
+
+    def _predict(self, crop, *, include_probabilities):
         if not isinstance(crop, Image.Image):
             raise TypeError("Classifier crop must be a PIL image")
         if crop.width == 0 or crop.height == 0:
@@ -152,4 +173,7 @@ class EfficientNetClassifier:
                 SpeciesPrediction(class_id, self._species[class_id], confidence)
                 for class_id, confidence in zip(class_ids.tolist(), confidences.tolist())
             )
-        return ClassificationResult(primary=top3[0], top3=top3)
+        classification = ClassificationResult(primary=top3[0], top3=top3)
+        if include_probabilities:
+            return ProbabilityResult(classification, tuple(probabilities.tolist()))
+        return classification

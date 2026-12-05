@@ -97,44 +97,70 @@ class InferencePipeline:
             error = InferenceError("input", type(exc).__name__, f"Could not read photograph{location}: {exc}")
             return PhotoInferenceResult("error", errors=(error,))
 
+        detections, plan_errors = self.detect_animals(source)
+        if not detections and not plan_errors:
+            return PhotoInferenceResult("no_detection", source.size)
+
+        predictions = []
+        errors = list(plan_errors)
+        for index, detection in detections:
+            result = self.classify_detection(source, detection, index)
+            if isinstance(result, InferenceError):
+                errors.append(result)
+            else:
+                predictions.append(result)
+        errors.sort(key=lambda error: -1 if error.detection_index is None else error.detection_index)
+        status: InferenceStatus = "ok"
+        if errors:
+            status = "partial" if predictions else "error"
+        return PhotoInferenceResult(status, source.size, tuple(predictions), tuple(errors))
+
+    def detect_animals(
+        self, source: Image.Image,
+    ) -> tuple[tuple[tuple[int, Detection], ...], tuple[InferenceError, ...]]:
+        """Plan all usable detections on an oriented RGB image, without classifying."""
         try:
             detections = self._detector.detect(source)
             if not isinstance(detections, list):
                 raise TypeError("Detector must return a list of Detection records")
         except Exception as exc:
-            error = InferenceError("detector", type(exc).__name__, str(exc))
-            return PhotoInferenceResult("error", source.size, errors=(error,))
+            return (), (InferenceError("detector", type(exc).__name__, str(exc)),)
 
-        if not detections:
-            return PhotoInferenceResult("no_detection", source.size)
-
-        predictions = []
-        errors = []
+        plan, errors = [], []
         for index, detection in enumerate(detections):
             if not isinstance(detection, Detection):
                 errors.append(InferenceError("detector", "TypeError", "Expected a Detection record", index))
                 continue
-            try:
-                if not is_valid_pixel_box(detection.box, source.size):
-                    raise ValueError(f"Invalid detector box for a {source.width}×{source.height} image: {detection.box!r}")
-                crop = crop_animal(source, detection.box)
-                if crop is None or crop.width == 0 or crop.height == 0:
-                    raise ValueError(f"Detector box did not yield a nonempty crop: {detection.box}")
-            except Exception as exc:
-                errors.append(InferenceError("crop", type(exc).__name__, str(exc), index))
+            if not is_valid_pixel_box(detection.box, source.size):
+                message = (f"Invalid detector box for a {source.width}×{source.height} "
+                           f"image: {detection.box!r}")
+                errors.append(InferenceError("crop", "ValueError", message, index))
                 continue
-
-            try:
-                classification = self._classifier.predict(crop)
-                if not isinstance(classification, ClassificationResult):
-                    raise TypeError("Classifier must return a ClassificationResult")
-            except Exception as exc:
-                errors.append(InferenceError("classifier", type(exc).__name__, str(exc), index))
+            confidence = detection.confidence
+            if (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+                    or not 0 <= confidence <= 1):
+                errors.append(InferenceError("detector", "ValueError", "Invalid detection confidence", index))
                 continue
-            predictions.append(AnimalPrediction(detection, classification))
+            plan.append((index, detection))
+        return tuple(plan), tuple(errors)
 
-        if not errors:
-            status: InferenceStatus = "ok"
-        else:
-            status = "partial" if predictions else "error"
-        return PhotoInferenceResult(status, source.size, tuple(predictions), tuple(errors))
+    def classify_detection(
+        self, source: Image.Image, detection: Detection, index: int | None = None,
+    ) -> AnimalPrediction | InferenceError:
+        """Classify just the saved half-open box on the same oriented RGB image."""
+        try:
+            if not is_valid_pixel_box(detection.box, source.size):
+                raise ValueError(f"Invalid detector box for a {source.width}×{source.height} image: {detection.box!r}")
+            crop = crop_animal(source, detection.box)
+            if crop is None or crop.width == 0 or crop.height == 0:
+                raise ValueError(f"Detector box did not yield a nonempty crop: {detection.box}")
+        except Exception as exc:
+            return InferenceError("crop", type(exc).__name__, str(exc), index)
+
+        try:
+            classification = self._classifier.predict(crop)
+            if not isinstance(classification, ClassificationResult):
+                raise TypeError("Classifier must return a ClassificationResult")
+        except Exception as exc:
+            return InferenceError("classifier", type(exc).__name__, str(exc), index)
+        return AnimalPrediction(detection, classification)

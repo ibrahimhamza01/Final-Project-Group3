@@ -2,7 +2,8 @@
 
 import io
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
+from wildquest.detection import prepare_image
 
 BOX_COLORS = ("#E4572E", "#17BEBB", "#FFC914", "#76B041", "#8C4FFF", "#FF7AB6")
 
@@ -16,7 +17,7 @@ def load_image(data: bytes) -> Image.Image:
     try:
         with Image.open(io.BytesIO(data)) as im:
             im.load()
-            return ImageOps.exif_transpose(im).convert("RGB")
+            return prepare_image(im)
     except Exception as exc:  # Pillow raises several exception types for bad files
         raise ImageLoadError("This file could not be read as an image.") from exc
 

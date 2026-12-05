@@ -68,6 +68,12 @@ python Code/scripts/predict_image.py \
 
 Use the local path to your unpacked MegaDetector bundle. The command defaults to CPU inference and writes one JSON result with a box and Top-3 species predictions for each detected animal. See the [integrated inference guide](docs/inference_pipeline.md) for environment setup, CUDA options, and exit codes.
 
+## CV Pipeline Validation
+
+Compare full-image EfficientNet-B0 recognition with MegaDetector crops on the frozen validation split. The experiment verifies only selected validation image files and writes paired predictions, failure-aware metrics, latency, and review examples to a fresh directory under `outputs/cv_validation/`.
+
+See the [CV pipeline validation guide](docs/cv_pipeline_validation.md) for GPU and CPU commands, the experiment protocol, and measured results.
+
 ## Standalone Model Evaluation
 
 Evaluate saved classifier predictions with Python and Pillow. This workflow runs offline with a prediction CSV and the frozen class mapping.
