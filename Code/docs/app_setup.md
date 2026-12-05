@@ -1,83 +1,175 @@
-# WildQuest App (UI MVP)
+# WildQuest App: Setup and Use
 
-A Streamlit app for uploading wildlife photos, viewing species predictions, and
-browsing the user's collection, XP and observation history (issue #13).
+The WildQuest app is a Streamlit field journal. You upload or take a photo, MegaDetector finds each animal, EfficientNet-B0 names the species, and every identified animal is saved as an observation with XP, a collection entry and a history row.
 
-The app currently runs in **demo mode**. Predictions, collection and XP come from
-deterministic mock providers in `app/mock_data/`, and every screen is labelled as
-demo data. It needs no models, no dataset, no GPU and no AWS access.
+The app has two modes.
 
-## Run it locally
+| Mode | Command | Predictions | Database |
+|---|---|---|---|
+| **Real** (default) | `streamlit run app/streamlit_app.py` | MegaDetector V6 + trained EfficientNet-B0 | `outputs/app/wildquest.db` |
+| **Demo** | `streamlit run app/streamlit_app.py -- --mode mock` | Deterministic mock data, labelled on every screen | `outputs/app/demo.db` |
 
-From the repository root (Python 3.10 or newer):
+Demo mode needs no model files, so use it to work on the UI. Demo and real observations never mix.
 
-**macOS / Linux**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r app/requirements.txt
-streamlit run app/streamlit_app.py
-```
+## 1. Install
+
+Run every command from the **repository root** with Python 3.13.
 
 **Windows (PowerShell)**
 ```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install -r app\requirements.txt
-.venv\Scripts\python -m streamlit run app\streamlit_app.py
+.venv\Scripts\Activate.ps1
+pip install -r Code\requirements.txt -r app\requirements.txt
 ```
 
-The app opens at http://localhost:8501. Stop it with **Ctrl + C** in the terminal.
+**macOS / Linux / AWS**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r Code/requirements.txt -r app/requirements.txt
+```
 
-**On the AWS instance:** run the same commands. VS Code Remote-SSH forwards port
-8501 automatically, so the app still opens in your local browser.
+| File | Packages | Needed for |
+|---|---|---|
+| `app/requirements.txt` | `streamlit==1.67.0`, `Pillow==12.2.0` | Both modes (demo mode needs only this) |
+| `Code/requirements.txt` | `torch==2.13.0`, `torchvision==0.28.0`, `sparrow-engine==0.1.32`, `onnxruntime==1.25.1`, `pandas`, `matplotlib` | Real mode (CPU) |
 
-## Screens
+Demo mode only: `pip install -r app/requirements.txt`.
 
-| Screen | What it shows |
-|---|---|
-| Identify | Upload and preview a photo; numbered boxes around each animal; for each one the predicted species, confidence, Top-3 alternatives and detector confidence. Clear states for loading, no animal found, uncertain predictions and service errors. |
-| Collection | Progress toward all 25 species, total XP, and a card per species (discovered or locked), grouped by birds, mammals, reptiles and amphibians. |
-| History | Every observation with time, species, confidence, review status, XP result and XP earned. |
+**GPU (CUDA) setup.** On AWS EC2, the course `dl-venv` can be used as is if it already has the GPU packages. In a fresh environment:
 
-An uncertain prediction is one whose confidence is below 70%. That is the
-provisional `review_threshold` from `Code/configs/gamification.json` (#12), which
-issue #14 will tune.
+1. Install the CUDA builds of PyTorch and torchvision first.
+2. Swap the CPU detector packages for the GPU pair:
+```bash
+python -m pip install \
+  -r <(sed -E '/^(sparrow-engine|onnxruntime)==/d' Code/requirements.txt) \
+  sparrow-engine-gpu==0.1.32 onnxruntime-gpu==1.25.1 -r app/requirements.txt
+python -m pip check
+```
+3. Check the GPU is visible. PyTorch must print `True`, and ONNX Runtime must list `CUDAExecutionProvider`:
+```bash
+nvidia-smi
+python -c 'import onnxruntime as ort, torch; print(torch.cuda.is_available()); print(ort.get_available_providers())'
+```
 
-## Trying each state
+More detail: [inference_pipeline.md](inference_pipeline.md#cuda-detector).
 
-Open **Demo settings** in the sidebar and pick a **Mock result**: one animal,
-several animals, an uncertain prediction, no animal found, or a service error.
+## 2. Get the two model files (real mode only)
 
-With **Automatic**, the result depends on the photo, so the same photo always
-gives the same result. A filename containing `multi`, `uncertain`, `noanimal`,
-`empty` or `error` forces that state.
+Both go under `outputs/`, which Git ignores. Do not commit them.
 
-## Tests
+**Species classifier.** Put the trained checkpoint at
+`outputs/baselines/efficientnet_b0_v1/best.pt`. Ask the team for the file. If it arrives as `best.pt.zip`, rename it to `best.pt` and do **not** unzip it, because a PyTorch checkpoint is already a zip file.
+
+**Animal detector.** Download MegaDetector `MDV6-yolov10-e` from Zenodo record `23992557` and unpack it.
+
+Windows (PowerShell):
+```powershell
+New-Item -ItemType Directory -Force outputs\detection\models\sparrow-zoo-0.33.0
+Invoke-WebRequest "https://zenodo.org/records/23992557/files/camera_trap__detector__MDV6-yolov10-e.zip" -OutFile outputs\detection\MDV6.zip
+Expand-Archive outputs\detection\MDV6.zip -DestinationPath outputs\detection\models\sparrow-zoo-0.33.0 -Force
+```
+
+macOS / Linux / AWS: follow the checksum-verified steps in [animal_detection.md](animal_detection.md#set-up-the-isolated-cpu-environment).
+
+Check that all three files are in place. Each command should print `True`:
+```powershell
+Test-Path outputs\detection\models\sparrow-zoo-0.33.0\MDV6-yolov10-e\manifest.toml
+Test-Path outputs\detection\models\sparrow-zoo-0.33.0\MDV6-yolov10-e\1\model.onnx
+Test-Path outputs\baselines\efficientnet_b0_v1\best.pt
+```
+
+If a file is missing, the app still starts. When you click **Identify animals** it shows which file is missing and suggests `--mode mock`.
+
+**Windows: "Checkpoint manifest hash differs".** Git converted `dataset_manifest.csv` to Windows line endings. Restore the original bytes:
+```powershell
+Remove-Item Code\configs\dataset_manifest.csv
+git -c core.autocrlf=false checkout -- Code/configs/dataset_manifest.csv
+```
+
+## 3. Run
 
 ```bash
-python -m unittest Code/tests/test_app_contract.py -v
+streamlit run app/streamlit_app.py                 # real mode
+streamlit run app/streamlit_app.py -- --mode mock  # demo mode
 ```
 
-The tests cover response parsing (valid, malformed, multiple detections,
-uncertain, no animal, error), the mock providers, image loading and box drawing.
-When Streamlit is installed, they also run the app headlessly and check each UI
-state and page. Without Streamlit, those UI tests are skipped.
+The app opens at http://localhost:8501. Stop it with **Ctrl+C**. On AWS, VS Code Remote-SSH forwards port 8501 to your browser.
 
-## Connecting the real backend
+The first identification in real mode takes 10–30 seconds while the models load. Later ones reuse the loaded models.
 
-The UI only talks to two providers, created in `get_providers()` in
-`app/streamlit_app.py`:
+### Settings
 
-- **Inference (#11).** Any object with `predict(image_bytes, filename, scenario=None) -> dict`.
-  The dict format is documented at the top of `app/contracts.py`:
-  - `status` is `ok`, `no_animal` or `error`.
-  - Each detection has a normalized `box`, a `detector_confidence`, and classifier
-    `predictions` as `class_id` + `confidence`.
-  - The MegaDetector `Detection` pixel box converts to this format by dividing by
-    the image width and height.
-- **Observations (#12).** Any object with `summary()`, `collection()` and
-  `history()` returning the same shapes as `ObservationService`. The mock follows
-  those shapes exactly, so `ObservationService` can replace it directly.
+Every setting can be set with a command-line option after `--`, or with an environment variable. The command line takes precedence.
 
-Once real providers are connected, have `get_providers()` return `False` as its
-third value. That removes the demo banner.
+| Option | Environment variable | Default |
+|---|---|---|
+| `--mode` | `WILDQUEST_MODE` | `real` (or `mock`) |
+| `--checkpoint` | `WILDQUEST_CHECKPOINT` | `outputs/baselines/efficientnet_b0_v1/best.pt` |
+| `--detector-bundle` | `WILDQUEST_DETECTOR_BUNDLE` | `outputs/detection/models/sparrow-zoo-0.33.0/MDV6-yolov10-e` |
+| `--detector-device` | `WILDQUEST_DETECTOR_DEVICE` | `cpu` |
+| `--classifier-device` | `WILDQUEST_CLASSIFIER_DEVICE` | `cpu` |
+| `--detector-threshold` | `WILDQUEST_DETECTOR_THRESHOLD` | `0.20` |
+| `--gamification-config` | `WILDQUEST_GAMIFICATION_CONFIG` | `Code/configs/gamification.json` |
+| `--data-dir` | `WILDQUEST_DATA_DIR` | `outputs/app` |
+
+**Start on CPU (default)**
+```bash
+streamlit run app/streamlit_app.py
+```
+
+**Start on CUDA** (both models on the first GPU)
+```bash
+streamlit run app/streamlit_app.py -- --detector-device cuda:0 --classifier-device cuda:0
+```
+If MegaDetector does not start on the requested device, the Identify page says so (for example "requested detector device cuda:0, but SPARROW-Engine is using cpu") instead of quietly running elsewhere. Install the GPU pair above, or start on CPU.
+
+**Models stored somewhere else** (for example, a shared folder on AWS)
+```bash
+streamlit run app/streamlit_app.py -- \
+  --checkpoint /path/to/best.pt \
+  --detector-bundle /path/to/sparrow-zoo-0.33.0/MDV6-yolov10-e
+```
+Relative paths are resolved from the repository root. The same settings work as environment variables, for example `WILDQUEST_CHECKPOINT=/path/to/best.pt`.
+
+The review threshold (70% by default) is read from `Code/configs/gamification.json`, so the app and the observation service always use the same value.
+
+## 4. Pages
+
+| Page | What it does |
+|---|---|
+| **Identify** | Upload a photo or use the camera. Optional details: keep a copy of the photo (on by default) and a latitude/longitude pair. Shows numbered boxes, and for each animal: species, confidence, a ✅ Verified / 🕒 Needs review badge, the XP earned or the reason for 0 XP, and the top-3 alternatives. |
+| **Collection** | All 25 species as field-guide cards grouped by birds, mammals, reptiles and amphibians. Undiscovered species are shown with 🔒. Search by common or scientific name and filter by group or discovery status. |
+| **History** | Every observation, newest first, with a photo thumbnail, time, species, confidence bar, status, XP result, encounter number and whether a location was shared. Filter by species and status. Exact coordinates are never displayed. |
+| **Profile** | Total XP, species discovered, observation counts, collection progress and recent discoveries. |
+
+Each result card shows the species, its status and the XP first. The classifier and detector confidence and the top-3 alternatives are under **Confidence details**.
+
+If identification fails, or only some animals in a photo could be identified, a **🔄 Try again** button appears. Animals already saved are kept, and a retry never awards their XP twice. Each animal is identified by its position in the detector output, so a retry links every animal to its own observation.
+
+If the database cannot be opened or written (for example, a read-only folder), the app shows the reason instead of crashing. If keeping a photo copy fails, the observation is still saved without the photo.
+
+In demo mode, **Demo settings** in the sidebar forces a result: one animal, several animals, uncertain, no animal, or service error.
+
+## 5. Where data is stored
+
+Everything is local and Git-ignored, under `outputs/app/` (or `--data-dir`):
+
+| File | Contents |
+|---|---|
+| `wildquest.db` / `demo.db` | Observations, encounters and XP awards (SQLite) |
+| `photos/` / `demo_photos/` | Downsized copies of kept photos (max 1280 px, JPEG) |
+| `profile.json` | This computer's local profile ID |
+
+To start over, stop the app and delete `outputs/app/`.
+
+## 6. Tests
+
+```bash
+python -m unittest Code.tests.test_app_integration Code.tests.test_app_contract -v
+```
+
+These 60 tests need no model files or images. They use fake pipelines, the mock provider and temporary databases, and run the app headlessly with Streamlit's `AppTest`. The "missing ScriptRunContext" log lines during the UI tests are expected.
+
+To run the whole project suite: `python -m unittest discover -s Code/tests`. On Windows, a few tests in other modules fail unless the terminal runs as Administrator (symlink tests) and because SQLite keeps temporary files open during cleanup. These are environment limits, not app failures.
+

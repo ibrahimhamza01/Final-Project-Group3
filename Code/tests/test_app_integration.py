@@ -21,12 +21,14 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from app.config import AppConfig, load_config, local_user_id, review_threshold  # noqa: E402
 from app.contracts import parse_prediction  # noqa: E402
+from app.contracts import ResponseError  # noqa: E402
 from app.providers.inference import (ModelSetupError, RealInferenceProvider,  # noqa: E402
-                                     adapt_inference_result, check_model_files, normalize_box)
+                                     adapt_inference_result, check_model_files,
+                                     detector_indices, normalize_box)
 from app.photos import (parse_location, photo_path, save_photo,  # noqa: E402
                         thumbnail_data_uri)
-from app.providers.observations import (ObservationProvider, capture_time,  # noqa: E402
-                                        choose_observed_at, request_id)
+from app.providers.observations import (ObservationProvider, StorageError,  # noqa: E402
+                                        capture_time, choose_observed_at, request_id)
 from app.species import SPECIES  # noqa: E402
 from app.views.collection import filter_species  # noqa: E402
 from app.views.history import filter_history, table_rows  # noqa: E402
@@ -101,6 +103,31 @@ class FakePipeline:
               "detection_index": 1}], size=image.size))
 
 
+def crop_failure(index):
+    return {"stage": "crop", "error_type": "ValueError", "message": "empty crop",
+            "detection_index": index}
+
+
+class FlakyPipeline:
+    """First call: the first of two animals fails to crop (partial). Later calls: both work.
+
+    The raccoon is detector animal 1 in every call; only the list position changes.
+    """
+
+    def __init__(self):
+        self.calls = 0
+
+    def predict(self, image):
+        self.calls += 1
+        w, h = image.size
+        raccoon = pipeline_prediction(17, 0.95, box=(w // 2, 0, w, h))
+        mallard = pipeline_prediction(0, 0.90, box=(0, 0, w // 2, h))
+        if self.calls == 1:
+            return FakeResult(pipeline_result("partial", [raccoon], [crop_failure(0)],
+                                              size=image.size))
+        return FakeResult(pipeline_result("ok", [mallard, raccoon], size=image.size))
+
+
 class TestInferenceAdapter(unittest.TestCase):
     def test_pixel_boxes_become_normalized_and_clamped(self):
         self.assertEqual(normalize_box([100, 75, 300, 300], (400, 300)), [0.25, 0.25, 0.75, 1.0])
@@ -164,6 +191,80 @@ class TestInferenceAdapter(unittest.TestCase):
             with self.assertRaises(ModelSetupError) as ctx:
                 check_model_files(config)
             self.assertIn("--mode mock", str(ctx.exception))
+
+
+class TestStableDetectionIdentity(unittest.TestCase):
+    """An animal keeps its detector index, and request ID, whichever crops fail."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.provider = ObservationProvider(Path(tmp.name) / "test.db",
+                                            REPO_ROOT / "Code/configs/gamification.json", "alex")
+
+    def parsed(self, status, predictions, errors=()):
+        return parse_prediction(adapt_inference_result(
+            pipeline_result(status, predictions, list(errors))))
+
+    def test_detector_indices_skip_failed_crops(self):
+        preds = [{}, {}, {}]
+        self.assertEqual(detector_indices(preds, []), [0, 1, 2])
+        self.assertEqual(detector_indices(preds, [crop_failure(0)]), [1, 2, 3])
+        self.assertEqual(detector_indices(preds, [crop_failure(1), crop_failure(3)]), [0, 2, 4])
+        self.assertEqual(detector_indices([{"detection_index": 5}, {}], []), [5, 6])
+        result = self.parsed("partial", [pipeline_prediction(17, 0.9)], [crop_failure(0)])
+        self.assertEqual(result.animals[0].detection_index, 1)
+        self.assertIn("detected animal 1", result.warnings[0])
+
+    def test_contract_validates_detection_index(self):
+        base = {"box": [0, 0, 1, 1], "detector_confidence": 0.9,
+                "predictions": [{"class_id": 1, "confidence": 0.9}]}
+        for bad in (-1, "1", True):
+            with self.subTest(bad=bad), self.assertRaises(ResponseError):
+                parse_prediction({"status": "ok", "detections": [dict(base, detection_index=bad)]})
+        with self.assertRaises(ResponseError):
+            parse_prediction({"status": "ok", "detections": [dict(base, detection_index=2),
+                                                             dict(base, detection_index=2)]})
+        self.assertEqual(parse_prediction({"status": "ok", "detections": [base, base]})
+                         .animals[1].detection_index, 1)  # mock responses: list position
+
+    def test_retry_after_partial_failure_links_each_animal_to_its_own_observation(self):
+        first = self.parsed("partial", [pipeline_prediction(17, 0.95)], [crop_failure(0)])
+        out1 = self.provider.record_photo("photo", first.animals, NOW)
+        self.assertEqual((out1[0]["class_id"], out1[0]["outcome"]), (17, "FIRST_DISCOVERY"))
+
+        retry = self.parsed("ok", [pipeline_prediction(0, 0.90), pipeline_prediction(17, 0.95)])
+        out2 = self.provider.record_photo("photo", retry.animals, NOW)
+        self.assertEqual([(o["class_id"], o["outcome"]) for o in out2],
+                         [(0, "FIRST_DISCOVERY"), (17, "DUPLICATE_REQUEST")])
+        self.assertEqual(out2[1]["observation_id"], out1[0]["observation_id"])
+        self.assertEqual(out2[-1]["total_xp"], 200)  # raccoon not rewarded twice
+        rows = self.provider.history()
+        self.assertEqual(sorted(r["class_id"] for r in rows), [0, 17])
+        self.assertEqual(len(rows), 2)
+
+    def test_reverse_order_retry_also_stays_linked(self):
+        first = self.parsed("partial", [pipeline_prediction(0, 0.90)], [crop_failure(1)])
+        self.provider.record_photo("photo", first.animals, NOW)
+        retry = self.parsed("ok", [pipeline_prediction(0, 0.90), pipeline_prediction(17, 0.95)])
+        out = self.provider.record_photo("photo", retry.animals, NOW)
+        self.assertEqual([o["outcome"] for o in out], ["DUPLICATE_REQUEST", "FIRST_DISCOVERY"])
+        self.assertEqual(self.provider.summary()["observations"], 2)
+
+
+class TestStorageErrors(unittest.TestCase):
+    def test_unusable_database_raises_a_readable_storage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "journal.db"
+            db.mkdir()  # a folder where the database file should be
+            provider = ObservationProvider(db, REPO_ROOT / "Code/configs/gamification.json",
+                                           "alex")
+            for call in (provider.summary, provider.history, provider.collection,
+                         lambda: provider.record_photo("p", animals((1, 0.9)), NOW)):
+                with self.subTest(call=call), self.assertRaises(StorageError) as ctx:
+                    call()
+                self.assertIn("journal.db", str(ctx.exception))
+                self.assertIn("writable", str(ctx.exception))
 
 
 class TestConfig(unittest.TestCase):
@@ -470,6 +571,81 @@ class TestUiStates(unittest.TestCase):
         with patch.dict(os.environ, self.env):
             at.multiselect(key="history_status").select("NEEDS_REVIEW").run()
         self.assertIn("No observations match", self.text(at.info))
+
+    def test_details_fold_away_under_species_status_and_xp(self):
+        at = self.identify(self.app(scenario="One animal"))
+        labels = [e.label for e in at.expander]
+        self.assertIn("Confidence details · 94%", labels)
+        card = self.text(at.markdown)
+        self.assertLess(card.index("wq-species'>Raccoon"), card.index("+100 XP** ·"))
+
+    def test_retry_after_partial_result_keeps_first_animal_and_adds_second(self):
+        env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp)}
+        pipeline = FlakyPipeline()
+        with patch("app.providers.inference.build_real_pipeline", return_value=pipeline):
+            at = self.identify(self.app(env), env=env)
+            self.assertIn("Found 1 animal", self.text(at.subheader), self.text(at.error))
+            self.assertIn("detected animal 1", self.text(at.warning))
+            self.assertEqual(self.text(at.sidebar.metric).split()[0], "100")
+            retry = [b for b in at.button if b.label == "🔄 Try again"]
+            self.assertEqual(len(retry), 1)
+            with patch.dict(os.environ, env):
+                retry[0].click().run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertEqual(pipeline.calls, 2)
+        self.assertIn("Found 2 animals", self.text(at.subheader))
+        self.assertIn("1 already in your journal", self.text(at.markdown))
+        self.assertIn("New in your collection: Mallard", self.text(at.success))
+        self.assertNotIn("Raccoon", self.text(at.success))
+        self.assertEqual(self.text(at.sidebar.metric).split()[0], "200")  # not 300
+        self.assertFalse([b for b in at.button if b.label == "🔄 Try again"])  # all good now
+        self.assertEqual(len(self.app(env, page="History").dataframe[0].value), 2)
+
+    def test_service_error_can_be_retried(self):
+        at = self.identify(self.app(scenario="Service error"))
+        self.assertIn("did not respond", self.text(at.error))
+        with patch.dict(os.environ, self.env):
+            at.selectbox(key="scenario").set_value("One animal").run()
+            at.button[0].click().run()  # "Identify" for the new scenario
+        self.assertIn("Found 1 animal", self.text(at.subheader))
+        at = self.identify(self.app(scenario="Service error"), data=photo_bytes((5, 5, 5)))
+        with patch.dict(os.environ, self.env):
+            [b for b in at.button if b.label == "🔄 Try again"][0].click().run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertIn("did not respond", self.text(at.error))  # still failing, still no crash
+
+    def test_database_failure_while_saving_is_explained_and_retryable(self):
+        failing = patch.object(ObservationProvider, "record_photo",
+                               side_effect=StorageError("Your observation journal could "
+                                                        "not be saved (disk I/O error)."))
+        at = self.app(scenario="One animal")
+        with failing, patch.dict(os.environ, self.env):
+            at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
+            at.button[0].click().run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertIn("not saved", self.text(at.error))
+        self.assertIn("disk I/O error", self.text(at.error))
+        with patch.dict(os.environ, self.env):
+            [b for b in at.button if b.label == "🔄 Try again"][0].click().run()
+        self.assertIn("+100 XP", self.text(at.markdown))
+
+    def test_photo_copy_failure_still_saves_the_observation(self):
+        at = self.app(scenario="One animal")
+        with patch("app.views.identify.save_photo", side_effect=OSError("disk full")), \
+                patch.dict(os.environ, self.env):
+            at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
+            at.button[0].click().run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertIn("could not be kept (disk full)", self.text(at.info))
+        self.assertIn("+100 XP", self.text(at.markdown))
+        self.assertIsNone(self.app(page="History").dataframe[0].value["Photo"][0])
+
+    def test_unreadable_database_shows_a_message_not_a_crash(self):
+        (self.tmp / "demo.db").mkdir()
+        with patch.dict(os.environ, self.env):
+            at = AppTest.from_file(APP_PATH, default_timeout=60).run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertIn("could not be opened or saved", self.text(at.error))
 
     def test_real_mode_without_models_explains_setup(self):
         env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp),

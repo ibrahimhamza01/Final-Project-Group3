@@ -41,6 +41,31 @@ def _describe(error: dict) -> str:
     return f"{label}{animal}: {message}"
 
 
+def detector_indices(predictions, errors):
+    """The detector-output index of each successful prediction.
+
+    The pipeline lists successful predictions in detector order and reports every failed
+    crop with its ``detection_index``. Every detector index is therefore either a failure
+    or the next prediction, so the indices can be recovered even after a failed crop.
+    A prediction that already carries ``detection_index`` keeps it. These indices, not
+    list positions, identify an animal across retries.
+    """
+    failed = {e.get("detection_index") for e in errors
+              if isinstance(e.get("detection_index"), int)}
+    indices, candidate = [], 0
+    for prediction in predictions:
+        explicit = prediction.get("detection_index")
+        if isinstance(explicit, int) and not isinstance(explicit, bool):
+            indices.append(explicit)
+            candidate = max(candidate, explicit + 1)
+            continue
+        while candidate in failed:
+            candidate += 1
+        indices.append(candidate)
+        candidate += 1
+    return indices
+
+
 def adapt_inference_result(result: dict) -> dict:
     """Convert ``PhotoInferenceResult.to_dict()`` into the app's prediction response.
 
@@ -63,8 +88,10 @@ def adapt_inference_result(result: dict) -> dict:
         return {"status": "error", "message": "Inference result has no image size",
                 "is_mock": False}
     detections = []
-    for prediction in result.get("predictions") or []:
+    indices = detector_indices(result.get("predictions") or [], errors)
+    for prediction, index in zip(result.get("predictions") or [], indices):
         detections.append({
+            "detection_index": index,
             "box": normalize_box(prediction["box_xyxy"], size),
             "detector_confidence": float(prediction["detector_confidence"]),
             "predictions": [{"class_id": int(item["class_id"]),

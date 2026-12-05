@@ -10,6 +10,8 @@ can replace the mock without changing the UI:
       "warnings": ["optional notes, e.g. one of two animals could not be classified"],
       "detections": [
         {
+          "detection_index": 0,                      # optional: the animal's position in the
+                                                     # detector output (stable across retries)
           "box": [x_min, y_min, x_max, y_max],      # normalized to 0..1
           "detector_confidence": 0.97,               # MegaDetector score
           "predictions": [                           # classifier output, any order
@@ -51,6 +53,7 @@ class AnimalResult:
     box: tuple            # (x_min, y_min, x_max, y_max), normalized
     detector_confidence: float
     top: tuple            # up to TOP_K Guess objects, highest confidence first
+    detection_index: int = 0  # position in the detector's output; identifies the animal
 
     @property
     def best(self) -> Guess:
@@ -104,11 +107,16 @@ def _animal(raw, index):
         raise ResponseError(f"{where}.predictions must be a non-empty list")
     guesses = [_guess(p, f"{where}.predictions[{i}]") for i, p in enumerate(predictions)]
     guesses.sort(key=lambda g: g.confidence, reverse=True)
+    detection_index = raw.get("detection_index", index)
+    if isinstance(detection_index, bool) or not isinstance(detection_index, int) \
+            or detection_index < 0:
+        raise ResponseError(f"{where}.detection_index must be a non-negative integer")
     return AnimalResult(
         box=_box(raw.get("box"), where),
         detector_confidence=_number(raw.get("detector_confidence"),
                                     f"{where}.detector_confidence"),
         top=tuple(guesses[:TOP_K]),
+        detection_index=detection_index,
     )
 
 
@@ -135,6 +143,9 @@ def parse_prediction(response) -> PredictionResult:
     if not isinstance(detections, list):
         raise ResponseError("detections must be a list")
     animals = tuple(_animal(d, i) for i, d in enumerate(detections))
+    indices = [a.detection_index for a in animals]
+    if len(set(indices)) != len(indices):
+        raise ResponseError("detection_index values must be unique")
     if status == "no_animal" and animals:
         raise ResponseError("status is no_animal but detections were returned")
     if not animals:

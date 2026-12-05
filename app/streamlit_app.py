@@ -16,7 +16,7 @@ from app.components import inject_css  # noqa: E402
 from app.config import load_config, local_user_id  # noqa: E402
 from app.mock_data import SCENARIOS, MockInferenceProvider  # noqa: E402
 from app.providers.inference import RealInferenceProvider, build_real_pipeline  # noqa: E402
-from app.providers.observations import ObservationProvider  # noqa: E402
+from app.providers.observations import ObservationProvider, StorageError  # noqa: E402
 from app.views import collection, history, identify, profile  # noqa: E402
 
 PAGES = ("Identify", "Collection", "History", "Profile")
@@ -66,20 +66,29 @@ def main():
     st.set_page_config(page_title="WildQuest", page_icon="🦝", layout="wide")
     inject_css()
     config = load_config(sys.argv[1:])
-    observations = ObservationProvider(config.db_path, config.gamification_config,
-                                       local_user_id(config))
-    page, scenario = sidebar(observations, config)
-    if config.is_mock:
-        st.info("🧪 **Demo mode.** Predictions on this screen are mock data, not real model "
-                "output. Demo observations are saved to a separate demo database.")
-    if page == "Identify":
-        identify.render(config, observations, scenario, get_inference)
-    elif page == "Collection":
-        collection.render(observations)
-    elif page == "History":
-        history.render(config, observations)
-    else:
-        profile.render(config, observations)
+    try:
+        user_id = local_user_id(config)
+    except OSError as exc:
+        st.error(f"WildQuest could not create its data folder {config.data_dir} ({exc}). "
+                 "Choose a writable folder with --data-dir.")
+        return
+    observations = ObservationProvider(config.db_path, config.gamification_config, user_id)
+    try:
+        page, scenario = sidebar(observations, config)
+        if config.is_mock:
+            st.info("🧪 **Demo mode.** Predictions on this screen are mock data, not real "
+                    "model output. Demo observations are saved to a separate demo database.")
+        if page == "Identify":
+            identify.render(config, observations, scenario, get_inference)
+        elif page == "Collection":
+            collection.render(observations)
+        elif page == "History":
+            history.render(config, observations)
+        else:
+            profile.render(config, observations)
+    except StorageError as exc:
+        st.error(f"⚠️ {exc}")
+        st.caption("Nothing was changed. Fix the problem above, then reload the page.")
 
 
 main()

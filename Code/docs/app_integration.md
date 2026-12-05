@@ -37,10 +37,18 @@ photo ─► Identify page ─► InferenceProvider ─► InferencePipeline (#1
 
 **Models load once.** `get_pipeline()` uses `st.cache_resource`, keyed on the full configuration, so Streamlit reruns never reload the models. Missing files raise `ModelSetupError` with the exact path and a `--mode mock` hint. The error appears on the Identify page instead of crashing the app.
 
-**XP cannot be farmed by repeating a request.** Each animal's request ID is `{user_id}:{sha256(photo)[:32]}:{index}`.
+**Stable animal identities.** Each animal's request ID is `{user_id}:{sha256(photo)[:32]}:{detection_index}`. `detection_index` is the animal's position in MegaDetector's output, not its position among the animals that were classified successfully.
+- The pipeline lists successful predictions in detector order and reports every failed crop with its `detection_index`. `detector_indices()` in `app/providers/inference.py` recovers each prediction's detector index from those two lists.
+- Example: detector animal 0 fails to crop and animal 1 (a raccoon) is saved. On retry both succeed. The raccoon keeps ID `…:1` and comes back as `DUPLICATE_REQUEST`, and animal 0 is recorded as `…:0`. With list positions, the raccoon would have been `…:0` the first time and could have been linked to the wrong animal on retry.
+- Regression tests: `TestStableDetectionIdentity` (service level) and `test_retry_after_partial_result_keeps_first_animal_and_adds_second` (UI level). Both fail if the request ID goes back to list positions.
+
+**XP cannot be farmed by repeating a request.**
 - Re-uploading the same photo returns `DUPLICATE_REQUEST` with 0 XP, even at a different upload time.
-- If a retry finds more animals than the first attempt, only the new animals are recorded.
-- Results are also cached in `st.session_state` per photo, so a page rerun never records twice.
+- Results are cached in `st.session_state` per photo, so a page rerun never records twice.
+
+**Retry.** A **🔄 Try again** button appears when identification fails, when some animals fail (`partial`), or when saving fails. A retry runs identification again and replaces the cached result. Already-saved animals come back as `DUPLICATE_REQUEST` with 0 XP ("1 already in your journal"), and only newly identified animals are added.
+
+**Storage errors.** `ObservationProvider` raises `StorageError` with the database path and a suggested fix whenever SQLite or the file system fails. The Identify page shows "identified but not saved" with **Try again**, and other pages show the message instead of a traceback. If keeping a photo copy fails, the observation is still saved without the photo and a notice explains why.
 
 **Only identified animals are stored.** `no_animal`, `error` and unreadable files save nothing: no observation and no photo.
 
@@ -57,13 +65,18 @@ photo ─► Identify page ─► InferenceProvider ─► InferencePipeline (#1
 
 **Threading.** `ObservationService` opens a SQLite connection per operation, because Streamlit runs each session on its own thread.
 
+**Result cards.** Species, status badge and XP come first. Confidence bars, the top-3 table and detector confidence are inside a **Confidence details** expander.
+
 **Accessibility.** Status is always shown as icon plus word (✅ Verified, 🕒 Needs review, ❌ Rejected), never by color alone. Box numbers in the photo match the numbered result cards. The layout stacks into one column on phone-width screens.
 
 ## Automated tests
 
-`Code/tests/test_app_integration.py` (37 tests) and `Code/tests/test_app_contract.py` (12 tests): 49 tests, all passing on Linux and Windows. They cover:
+`Code/tests/test_app_integration.py` (48 tests) and `Code/tests/test_app_contract.py` (12 tests): 60 tests, all passing on Linux and Windows. They cover:
 
 - the pipeline adapter: box normalization, all 25 class mappings, `partial`, `no_detection`, `error`
+- stable detection indices across partial failures and retries, in both orders
+- retry after a partial result, a service error and a database failure
+- unreadable database and photo-copy failures shown as messages, not crashes
 - configuration precedence, separation of the demo and real databases, and a stable local profile
 - observation recording:
   - first discovery, duplicate request, same and new encounters

@@ -10,8 +10,10 @@ because Streamlit may run successive reruns on different threads.
 
 import hashlib
 import io
+import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from PIL import Image
 
@@ -33,9 +35,11 @@ def photo_fingerprint(image_bytes: bytes) -> str:
     return hashlib.sha256(image_bytes).hexdigest()
 
 
-def request_id(user_id: str, fingerprint: str, index: int) -> str:
-    """Stable per user, photo and detected animal, so reruns and re-uploads never double-count."""
-    return f"{user_id}:{fingerprint[:32]}:{index}"
+def request_id(user_id: str, fingerprint: str, detection_index: int) -> str:
+    """Stable per user, photo and detected animal, so reruns, retries and re-uploads never
+    double-count. ``detection_index`` is the animal's position in the detector output, not
+    its position among the animals that happened to be classified successfully."""
+    return f"{user_id}:{fingerprint[:32]}:{detection_index}"
 
 
 def capture_time(image_bytes: bytes):
@@ -68,6 +72,16 @@ def choose_observed_at(captured, now, max_future_skew_minutes=10.0):
     return now, "upload"
 
 
+class StorageError(RuntimeError):
+    """The observation database could not be opened, read or written."""
+
+
+def storage_message(db_path, exc) -> str:
+    return (f"Your observation journal could not be opened or saved ({exc}). Check that "
+            f"the folder {Path(db_path).parent} exists and is writable, and that "
+            f"{Path(db_path).name} is not open in another program.")
+
+
 class ObservationProvider:
     """Reads and writes one local profile's observations in a SQLite database."""
 
@@ -78,14 +92,25 @@ class ObservationProvider:
 
     @contextmanager
     def _service(self):
+        """An open ObservationService. Any database or file failure, while opening or
+        during the operation, is raised as StorageError with a readable message."""
         from wildquest.gamification import GamificationConfig, ObservationService
+        from wildquest.observations import ObservationError
 
-        service = ObservationService(self.db_path,
-                                     GamificationConfig.load(self.gamification_config))
+        try:
+            service = ObservationService(self.db_path,
+                                         GamificationConfig.load(self.gamification_config))
+        except (sqlite3.Error, OSError, ObservationError, ValueError) as exc:
+            raise StorageError(storage_message(self.db_path, exc)) from exc
         try:
             yield service
+        except (sqlite3.Error, OSError) as exc:
+            raise StorageError(storage_message(self.db_path, exc)) from exc
         finally:
-            service.close()
+            try:
+                service.close()
+            except sqlite3.Error:
+                pass
 
     @property
     def review_threshold(self) -> float:
@@ -104,7 +129,7 @@ class ObservationProvider:
         outcomes = []
         with self._service() as service:
             for index, animal in enumerate(animals):
-                rid = request_id(self.user_id, fingerprint, index)
+                rid = request_id(self.user_id, fingerprint, animal.detection_index)
                 event = {"request_id": rid, "user_id": self.user_id,
                          "class_id": animal.best.class_id, "confidence": animal.best.confidence,
                          "observed_at": observed_at, "latitude": latitude,
