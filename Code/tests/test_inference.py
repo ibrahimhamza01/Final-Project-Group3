@@ -239,7 +239,9 @@ class PipelineTests(unittest.TestCase):
         self.image.putdata([(x, y, 20) for y in range(4) for x in range(6)])
         self.detector = Mock(spec=MegaDetector)
         self.classifier = Mock(spec=EfficientNetClassifier)
-        self.pipeline = InferencePipeline(self.detector, self.classifier)
+        self.pipeline = InferencePipeline(
+            self.detector, self.classifier, crop_padding=0.0, fallback_to_full_image=False,
+        )
 
         goose = SpeciesPrediction(2, "Branta canadensis", 0.73456123456)
         deer = SpeciesPrediction(13, "Odocoileus virginianus", 0.2)
@@ -322,8 +324,11 @@ class PipelineTests(unittest.TestCase):
         with patch("wildquest.detection.megadetector._sparrow_predictions") as backend:
             backend.return_value = [malformed]
             empty = pipeline.predict(self.image)
-            self.assertEqual((empty.status, empty.predictions, empty.errors), ("no_detection", (), ()))
-            self.classifier.predict.assert_not_called()
+            self.assertEqual(empty.status, "ok")
+            self.assertEqual(len(empty.predictions), 1)
+            self.assertEqual(empty.predictions[0].detection, Detection("animal", 0.0, (0, 0, 6, 4)))
+            self.classifier.predict.assert_called_once()
+            self.classifier.predict.reset_mock()
 
             backend.return_value = [malformed, left, right]
             self.classifier.predict.side_effect = [self.goose, RuntimeError("classification failed")]
@@ -333,6 +338,27 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([item.detection.box for item in partial.predictions], [(0, 0, 3, 4)])
         self.assertEqual([(error.stage, error.detection_index) for error in partial.errors],
                          [("classifier", 1)])
+
+    def test_default_pipeline_applies_padding_and_full_image_fallback(self):
+        default_pipeline = InferencePipeline(self.detector, self.classifier)
+        image = Image.new("RGB", (10, 8))
+        image.putdata([(x, y, 20) for y in range(8) for x in range(10)])
+        self.detector.detect.return_value = [Detection("animal", 0.9, (2, 2, 6, 6))]
+
+        padded_result = default_pipeline.predict(image)
+        self.assertEqual(padded_result.status, "ok")
+        crop = self.classifier.predict.call_args.args[0]
+        # 4x4 box padded by 15% on each side -> dx=dy=0.6 -> floor(1.4)=1, ceil(6.6)=7 -> 6x6
+        self.assertEqual(crop.size, (6, 6))
+        self.assertEqual(crop.getpixel((0, 0)), (1, 1, 20))
+
+        self.classifier.predict.reset_mock()
+        self.detector.detect.return_value = []
+        fallback_result = default_pipeline.predict(image)
+        self.assertEqual(fallback_result.status, "ok")
+        self.assertEqual(len(fallback_result.predictions), 1)
+        self.assertEqual(fallback_result.predictions[0].detection, Detection("animal", 0.0, (0, 0, 10, 8)))
+        self.assertEqual(self.classifier.predict.call_args.args[0].size, (10, 8))
 
     def test_path_and_pil_inputs_use_the_same_exif_oriented_rgb_pixels(self):
         original = Image.new("L", (3, 2))
@@ -562,15 +588,19 @@ class PredictionCliTests(unittest.TestCase):
         self.assertIn("File exists", stderr)
         self.assertEqual(path.read_bytes(), original)
 
-    def test_no_detection_is_successful_with_no_classification(self):
+    def test_no_detection_falls_back_to_full_image_classification(self):
         self.detector.detect.return_value = []
         code, stdout, _ = self.run_cli()
 
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(stdout), {
-            "status": "no_detection", "oriented_size": [6, 4], "predictions": [], "errors": [],
-        })
-        self.classifier.predict.assert_not_called()
+        payload = json.loads(stdout)
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["oriented_size"], [6, 4])
+        self.assertEqual(payload["errors"], [])
+        self.assertEqual(len(payload["predictions"]), 1)
+        self.assertEqual(payload["predictions"][0]["box_xyxy"], [0, 0, 6, 4])
+        self.assertEqual(payload["predictions"][0]["detector_confidence"], 0.0)
+        self.classifier.predict.assert_called_once()
 
     def test_missing_unreadable_and_held_out_photos_report_input_errors(self):
         corrupt = self.root / "corrupt.jpg"
@@ -672,7 +702,9 @@ from PIL import Image
 
 sys.path.insert(0, sys.argv[1])
 import wildquest.inference as inference
-inference.EfficientNetClassifier = lambda *args, **kwargs: object()
+pred = inference.SpeciesPrediction(0, "Anas platyrhynchos", 0.9)
+clf_result = inference.ClassificationResult(pred, (pred,))
+inference.EfficientNetClassifier = lambda *args, **kwargs: SimpleNamespace(predict=lambda crop: clf_result)
 
 def detect(path, **kwargs):
     os.write(1, b'native engine diagnostic\\n')
@@ -690,7 +722,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(json.loads(completed.stdout)["status"], "no_detection")
+        self.assertEqual(json.loads(completed.stdout)["status"], "ok")
         self.assertIn("native engine diagnostic", completed.stderr)
 
 

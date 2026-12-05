@@ -277,7 +277,10 @@ def _evaluate(args, origin, run_dir, context):
                     failures = [] if rows else [{k: row[k] for k in FAILURE_FIELDS}]
                     record_batch(rows, failures, [row])
 
-                pipeline_records = run_pipeline(samples, InferencePipeline(detector, classifier),
+                pipeline = InferencePipeline(
+                    detector, classifier, crop_padding=0.0, fallback_to_full_image=False,
+                )
+                pipeline_records = run_pipeline(samples, pipeline,
                                                 on_outcome=record_outcome, **kwargs)
 
         if not args.no_figures:
