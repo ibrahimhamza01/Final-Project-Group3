@@ -73,3 +73,6 @@ For GPU training/inference setup and CPU vs. CUDA package differences, see [Repr
 - [Contributing Guidelines](CONTRIBUTING.md)
 - [Attributions & Licenses](ATTRIBUTIONS.md)
 - [Final Submission Checklist](Code/docs/submission_checklist.md)
+Issue → branch → PR → review → merge. Do not commit raw images, model weights, or credentials.
+
+Run classifier checks on validation or synthetic fixtures using the [final evaluation guide](Code/docs/final_evaluation.md). It documents image integrity, failure-aware metrics, and the protocol required for future General and DMV test runs.

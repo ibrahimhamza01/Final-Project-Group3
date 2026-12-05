@@ -6,22 +6,26 @@ from math import fsum
 from .predictions import load_species, read_predictions
 
 
-def confusion_metrics(confusion):
+def confusion_metrics(confusion, *, unavailable=None):
     """Compute macro metrics and row-wise per-class metrics from a square confusion matrix.
 
     Rows are true class IDs and columns are predicted class IDs.
-    All matrix classes contribute to macro averages. Undefined ratios are zero.
+    All matrix classes contribute to macro averages. Undefined class ratios are zero.
+    Unavailable predictions add true-class support without adding a predicted class.
     """
     n = len(confusion)
     if n == 0 or any(len(row) != n for row in confusion):
         raise ValueError("Confusion matrix must be nonempty and square")
-    total = sum(map(sum, confusion))
+    unavailable = [0] * n if unavailable is None else unavailable
+    if len(unavailable) != n:
+        raise ValueError("Expected an unavailable count for every true class")
+    total = sum(map(sum, confusion)) + sum(unavailable)
     if total == 0:
         raise ValueError("Cannot calculate metrics on an empty prediction set")
     per_class = []
     for i in range(n):
         true_positive = confusion[i][i]
-        support = sum(confusion[i])
+        support = sum(confusion[i]) + unavailable[i]
         predicted_count = sum(confusion[r][i] for r in range(n))
         precision = true_positive / predicted_count if predicted_count else 0.0
         recall = true_positive / support if support else 0.0

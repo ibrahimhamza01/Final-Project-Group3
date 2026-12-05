@@ -68,6 +68,12 @@ python Code/scripts/predict_image.py \
 
 Use the local path to your unpacked MegaDetector bundle. The command defaults to CPU inference and writes one JSON result with a box and Top-3 species predictions for each detected animal. See the [integrated inference guide](docs/inference_pipeline.md) for environment setup, CUDA options, and exit codes.
 
+## CV Pipeline Validation
+
+Compare full-image EfficientNet-B0 recognition with MegaDetector crops on the frozen validation split. The experiment verifies only selected validation image files and writes paired predictions, failure-aware metrics, latency, and review examples to a fresh directory under `outputs/cv_validation/`.
+
+See the [CV pipeline validation guide](docs/cv_pipeline_validation.md) for GPU and CPU commands, the experiment protocol, and measured results.
+
 ## Standalone Model Evaluation
 
 Evaluate saved classifier predictions with Python and Pillow. This workflow runs offline with a prediction CSV and the frozen class mapping.
@@ -79,6 +85,17 @@ python Code/scripts/evaluate_predictions.py \
 ```
 
 See the [model evaluation guide](docs/model_evaluation.md) for the CSV contract, metric definitions, report formats, and a synthetic example.
+
+## Final Held-Out Evaluation
+
+Evaluate the standalone classifier on validation or generate synthetic reports. Dataset-backed runs verify the manifest, mapping, checkpoint compatibility, and every selected image before inference. Reports include both conditional and all-attempt scores. The shipped configuration is unfrozen. Formal General and DMV evaluation requires an explicit split confirmation, a matching frozen protocol, and the complete canonical population.
+
+```bash
+python Code/scripts/evaluate_final_model.py --synthetic-demo
+python -m unittest Code.tests.test_final_evaluation -v
+```
+
+See the [final evaluation guide](docs/final_evaluation.md) for validation reproduction, lifecycle and comparison rules, and the formal evaluation checklist. The optional pipeline mode covers the legacy detector and crop classifier. WildQuest V2 requires a separate evaluation extension.
 
 ## Observations and XP
 
