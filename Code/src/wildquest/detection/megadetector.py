@@ -1,5 +1,6 @@
 """Adapt SPARROW-Engine MegaDetector predictions to WildQuest boxes."""
 
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,13 +43,21 @@ class Detection:
     box: PixelBox
 
 
+def _temp_dir_root() -> str | None:
+    """Prefer RAM-backed /dev/shm when available on Linux to avoid disk I/O."""
+    shm = Path("/dev/shm")
+    if shm.is_dir() and os.access(shm, os.W_OK | os.X_OK):
+        return str(shm)
+    return None
+
+
 def _sparrow_predictions(image: Image.Image, threshold: float):
     import sparrow_engine
 
-    # Use the same oriented pixels for both input types and for cropping.
-    with TemporaryDirectory(prefix="wildquest-detection-") as directory:
-        path = Path(directory) / "image.png"
-        image.save(path, format="PNG")
+    # Use uncompressed lossless BMP (avoids PNG zlib overhead) in RAM-backed temp storage when available.
+    with TemporaryDirectory(prefix="wildquest-detection-", dir=_temp_dir_root()) as directory:
+        path = Path(directory) / "image.bmp"
+        image.save(path, format="BMP")
         results = sparrow_engine.detect(path, model=MODEL_ID, threshold=threshold)
 
     if len(results) != 1:
