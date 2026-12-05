@@ -86,6 +86,17 @@ python Code/scripts/evaluate_predictions.py \
 
 See the [model evaluation guide](docs/model_evaluation.md) for the CSV contract, metric definitions, report formats, and a synthetic example.
 
+## Final Held-Out Evaluation
+
+Evaluate the standalone classifier on validation or generate synthetic reports. Dataset-backed runs verify the manifest, mapping, checkpoint compatibility, and every selected image before inference. Reports include both conditional and all-attempt scores. The shipped configuration is unfrozen. Formal General and DMV evaluation requires an explicit split confirmation, a matching frozen protocol, and the complete canonical population.
+
+```bash
+python Code/scripts/evaluate_final_model.py --synthetic-demo
+python -m unittest Code.tests.test_final_evaluation -v
+```
+
+See the [final evaluation guide](docs/final_evaluation.md) for validation reproduction, lifecycle and comparison rules, and the formal evaluation checklist. The optional pipeline mode covers the legacy detector and crop classifier. WildQuest V2 requires a separate evaluation extension.
+
 ## Observations and XP
 
 Record classified animals in SQLite, build each user's species collection, and award XP with encounter deduplication. Standard library only; rules live in `Code/configs/gamification.json`.
