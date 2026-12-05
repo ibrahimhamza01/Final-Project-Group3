@@ -72,10 +72,14 @@ def train(config, smoke_test=False, device_name="cuda"):
         output = output.with_name(output.name + "_smoke")
     output.mkdir(parents=True, exist_ok=True)
 
+    crop_manifest = config.get("crop_manifest")
+    crop_manifest_path = (ROOT / crop_manifest) if crop_manifest else None
     train_loader, val_loader = make_dataloaders(
         ROOT, batch_size=4 if smoke_test else config["batch_size"],
         num_workers=0 if smoke_test else config["num_workers"], seed=config["seed"],
         pin_memory=device.type == "cuda", persistent_workers=config.get("persistent_workers", False),
+        crop_manifest_path=crop_manifest_path,
+        crop_prob=config.get("crop_prob", 0.5),
     )
     if smoke_test:
         # Deterministic, tiny subsets: verify mechanics, not model quality.
@@ -90,7 +94,13 @@ def train(config, smoke_test=False, device_name="cuda"):
 
     mapping = json.loads((ROOT / "Code/configs/class_mapping.json").read_text(encoding="utf-8"))
     manifest_hash = hashlib.sha256((ROOT / "Code/configs/dataset_manifest.csv").read_bytes()).hexdigest()
-    model = build_model(num_classes=25, pretrained=True, last_unfrozen_blocks=0).to(device)
+    init_checkpoint = config.get("init_checkpoint")
+    model = build_model(num_classes=25, pretrained=init_checkpoint is None, last_unfrozen_blocks=0).to(device)
+    if init_checkpoint is not None:
+        ckpt_path = ROOT / init_checkpoint if not Path(init_checkpoint).is_absolute() else Path(init_checkpoint)
+        checkpoint = torch.load(ckpt_path, map_location=device, weights_only=True)
+        model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+        print(f"Loaded initial weights from {ckpt_path}", flush=True)
     loss_fn = nn.CrossEntropyLoss()
     scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda")
     best_acc = -1.0
@@ -100,8 +110,11 @@ def train(config, smoke_test=False, device_name="cuda"):
     rows = []
     epoch_number = 0
 
-    stages = [("head", 1 if smoke_test else config["head_epochs"], 0)]
-    if not smoke_test:
+    stages = []
+    head_epochs = 1 if smoke_test else config["head_epochs"]
+    if head_epochs > 0:
+        stages.append(("head", head_epochs, 0))
+    if not smoke_test and config["finetune_epochs"] > 0:
         stages.append(("fine_tune", config["finetune_epochs"], config["unfreeze_last_n"]))
 
     for stage, epochs, unfrozen in stages:

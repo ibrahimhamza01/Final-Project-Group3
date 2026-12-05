@@ -150,6 +150,39 @@ class ClassifierTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             set_trainable_feature_blocks(model, 100)
 
+    def test_dataset_uses_crop_manifest_when_configured(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / "Code/configs"
+            config.mkdir(parents=True)
+            labels = {str(i): f"species_{i}" for i in range(25)}
+            (config / "class_mapping.json").write_text(json.dumps({"id_to_label": labels}))
+            relative = "data/raw/images/train/03/example.jpg"
+            full_path = root / relative
+            full_path.parent.mkdir(parents=True)
+            Image.new("RGB", (32, 32), color=(0, 0, 0)).save(full_path)
+            crop_rel = "outputs/detection/train_crops_p015/crops/03/example.jpg"
+            crop_path = root / crop_rel
+            crop_path.parent.mkdir(parents=True)
+            Image.new("RGB", (32, 32), color=(255, 0, 0)).save(crop_path)
+
+            with (config / "dataset_manifest.csv").open("w", newline="") as output:
+                writer = csv.DictWriter(output, fieldnames=("class_id", "split", "local_path", "scientific_name"))
+                writer.writeheader()
+                writer.writerow(dict(class_id="3", split="train", local_path=relative, scientific_name="species_3"))
+
+            crop_csv = root / "crops.csv"
+            with crop_csv.open("w", newline="") as output:
+                writer = csv.DictWriter(output, fieldnames=("local_path", "crop_path"))
+                writer.writeheader()
+                writer.writerow(dict(local_path=relative, crop_path=crop_rel))
+
+            crop_ds = WildlifeDataset(root, "train", crop_manifest_path=crop_csv, crop_prob=1.0)
+            full_ds = WildlifeDataset(root, "train", crop_manifest_path=crop_csv, crop_prob=0.0)
+            crop_tensor, _ = crop_ds[0]
+            full_tensor, _ = full_ds[0]
+            self.assertGreater(crop_tensor[0].mean().item(), full_tensor[0].mean().item())
+
 
 if __name__ == "__main__":
     unittest.main()

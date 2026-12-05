@@ -2,6 +2,7 @@
 
 import csv
 import json
+import random
 from pathlib import Path
 
 from PIL import Image
@@ -32,9 +33,21 @@ def image_transforms(split):
 class WildlifeDataset(Dataset):
     """Read exact class IDs and local image paths from the frozen manifest."""
 
-    def __init__(self, repo_root, split, transform=None, manifest_path=None, mapping_path=None):
+    def __init__(
+        self,
+        repo_root,
+        split,
+        transform=None,
+        manifest_path=None,
+        mapping_path=None,
+        crop_manifest_path=None,
+        crop_prob=0.5,
+        crop_seed=42,
+    ):
         if split not in ALLOWED_SPLITS:
             raise ValueError("Only train/val are permitted; test sets are held out")
+        if not 0.0 <= crop_prob <= 1.0:
+            raise ValueError("crop_prob must be between 0 and 1")
         root = Path(repo_root).resolve()
         manifest = Path(manifest_path) if manifest_path else root / "Code/configs/dataset_manifest.csv"
         mapping = Path(mapping_path) if mapping_path else root / "Code/configs/class_mapping.json"
@@ -42,6 +55,9 @@ class WildlifeDataset(Dataset):
         self.split = split
         self._uses_default_transform = transform is None
         self.transform = transform if transform is not None else image_transforms(split)
+        self.crop_prob = float(crop_prob)
+        self._crop_rng = random.Random(crop_seed)
+        self._crop_paths: dict[Path, Path] = {}
 
         labels = json.loads(mapping.read_text(encoding="utf-8"))["id_to_label"]
         if set(labels) != {str(i) for i in range(25)}:
@@ -66,12 +82,24 @@ class WildlifeDataset(Dataset):
                 self.samples.append((root / relative, class_id))
         if not self.samples:
             raise ValueError(f"No {split} rows found in {manifest}")
+        if crop_manifest_path is not None and split == "train":
+            crop_csv = Path(crop_manifest_path)
+            with crop_csv.open(newline="", encoding="utf-8") as file:
+                for row in csv.DictReader(file):
+                    crop_file = Path(row["crop_path"])
+                    if not crop_file.is_absolute():
+                        crop_file = root / crop_file
+                    if crop_file.is_file():
+                        self._crop_paths[root / row["local_path"]] = crop_file
 
     def __len__(self):
         return len(self.samples)
 
     def __getitem__(self, index):
         image_path, label = self.samples[index]
+        crop_path = self._crop_paths.get(image_path)
+        if crop_path is not None and self._crop_rng.random() < self.crop_prob:
+            image_path = crop_path
         with Image.open(image_path) as image:
             # PIL copies an already-RGB frame on convert. The built-in transforms
             # consume it while the file is open. Keep custom transforms' owned copy.
@@ -82,10 +110,16 @@ class WildlifeDataset(Dataset):
 
 
 def make_dataloaders(repo_root, batch_size=32, num_workers=4, seed=42, *,
-                     pin_memory=None, persistent_workers=False):
+                     pin_memory=None, persistent_workers=False,
+                     crop_manifest_path=None, crop_prob=0.5):
     """Construct *only* training and validation loaders (never held-out tests)."""
     import torch
-    train = WildlifeDataset(repo_root, "train")
+    train = WildlifeDataset(
+        repo_root, "train",
+        crop_manifest_path=crop_manifest_path,
+        crop_prob=crop_prob,
+        crop_seed=seed,
+    )
     val = WildlifeDataset(repo_root, "val")
     generator = torch.Generator().manual_seed(seed)
     # Persistence is opt-in: surviving workers carry their augmentation RNG into the next epoch.
