@@ -53,7 +53,7 @@ def strongest_weakest_chart(path, strongest, weakest, split_label: str):
     names = [r["scientific_name"] for r in rows]
     colors = [COLORS["incorrect"]] * len(weakest) + [COLORS["correct"]] * len(strongest)
     fig, ax = plt.subplots(figsize=(8, 0.4 * len(rows) + 1.4))
-    ax.barh(names, [r["f1"] for r in rows], color=colors)
+    ax.barh(range(len(rows)), [r["f1"] for r in rows], color=colors)
     for y, r in enumerate(rows):
         ax.text(r["f1"] + 0.01, y, f"{r['f1']:.2f} (n={r['support']})", va="center", fontsize=8)
     ax.set_xlim(0, 1.15)
@@ -99,13 +99,13 @@ def confidence_chart(path, records, split_label: str, threshold: float | None):
     _save(fig, path)
 
 
-def latency_chart(path, latencies: Sequence[float], split_label: str):
+def latency_chart(path, latencies: Sequence[float], split_label: str, source: str):
     plt = _plt()
     fig, ax = plt.subplots(figsize=(7.5, 4))
     ax.hist(latencies, bins=40, color=COLORS["first"])
-    ax.set_xlabel("Inference latency per image (ms)")
+    ax.set_xlabel("Elapsed time per image (ms)")
     ax.set_ylabel("Images")
-    ax.set_title(f"Inference latency — {split_label}")
+    ax.set_title(f"{split_label}\n{source}", wrap=True)
     _save(fig, path)
 
 
@@ -138,25 +138,24 @@ def training_curves_chart(path, history: Sequence[dict]):
     _save(fig, path)
 
 
-def example_grid(path, examples: Sequence[dict], title: str, image_root: Path) -> bool:
-    """Contact sheet with species labels and photo attribution; False if images are absent."""
-    from PIL import Image
-
-    available = [e for e in examples if e["local_path"] and (image_root / e["local_path"]).is_file()]
-    if not available:
+def example_grid(path, examples: Sequence[dict], title: str, example_image) -> bool:
+    """Contact sheet loaded through the same authorized byte reader used for inference."""
+    if not examples:
         return False
     plt = _plt()
-    columns = min(4, len(available))
-    rows = (len(available) + columns - 1) // columns
+    columns = min(4, len(examples))
+    rows = (len(examples) + columns - 1) // columns
     fig, axes = plt.subplots(rows, columns, figsize=(3.4 * columns, 3.9 * rows), squeeze=False)
     for ax in axes.flat:
         ax.axis("off")
-    for ax, example in zip(axes.flat, available):
-        with Image.open(image_root / example["local_path"]) as image:
+    for ax, example in zip(axes.flat, examples):
+        with example_image(example["sample_id"]) as image:
             image.thumbnail((512, 512))
-            ax.imshow(image.convert("RGB"))
+            ax.imshow(image)
+        confidence = example["confidence"]
+        score = "" if confidence is None else f" ({confidence:.2f})"
         ax.set_title(f"True: {example['true_species']}\nPred: {example['predicted_species']}"
-                     f" ({example['confidence']:.2f})", fontsize=8)
+                     f"{score}", fontsize=8)
         ax.text(0.5, -0.04, example["attribution"], transform=ax.transAxes, ha="center",
                 va="top", fontsize=6, wrap=True)
     fig.suptitle(title)
@@ -164,31 +163,34 @@ def example_grid(path, examples: Sequence[dict], title: str, image_root: Path) -
     return True
 
 
-def split_figures(run_dir, report: dict, examples: dict, *, image_root=None,
+def split_figures(run_dir, report: dict, examples: dict, *, example_image=None,
                   training_history=None) -> list[str]:
     run_dir = Path(run_dir)
     summary, label = report["summary"], report["summary"]["split_label"]
-    names = ["per_class_metrics.png", "strongest_weakest.png", "top_confusions.png"]
-    per_class_chart(run_dir / names[0], report["per_class"], label)
-    strongest_weakest_chart(run_dir / names[1], summary["strongest_classes"],
-                            summary["weakest_classes"], label)
-    top_confusions_chart(run_dir / names[2], summary["top_confusions"], label)
+    conditional_label = f"{label}, successful predictions"
+    names = []
+    if report["records"]:
+        names += ["per_class_metrics.png", "strongest_weakest.png", "top_confusions.png"]
+        per_class_chart(run_dir / names[0], report["per_class"], conditional_label)
+        strongest_weakest_chart(run_dir / names[1], summary["strongest_classes"],
+                                summary["weakest_classes"], conditional_label)
+        top_confusions_chart(run_dir / names[2], summary["top_confusions"], conditional_label)
     if summary["confidence"]:
         threshold = (summary["threshold_report"] or {}).get("threshold")
-        confidence_chart(run_dir / "confidence_histogram.png", report["records"], label, threshold)
+        confidence_chart(run_dir / "confidence_histogram.png", report["records"], conditional_label, threshold)
         names.append("confidence_histogram.png")
-    latencies = [r["latency_ms"] for r in report["records"] if r["latency_ms"] is not None]
+    latencies = [r["latency_ms"] for r in report["latency_records"] if r["latency_ms"] is not None]
     if latencies:
-        latency_chart(run_dir / "latency_histogram.png", latencies, label)
+        latency_chart(run_dir / "latency_histogram.png", latencies, label, summary["latency_ms"]["source"])
         names.append("latency_histogram.png")
     if training_history:
         training_curves_chart(run_dir / "training_curves.png", read_training_history(training_history))
         names.append("training_curves.png")
-    if image_root is not None:
+    if example_image is not None:
         for kind, heading in (("correct", "Representative correct predictions"),
                               ("incorrect", "Highest-confidence incorrect predictions")):
             name = f"examples_{kind}.png"
-            if example_grid(run_dir / name, examples[kind], f"{heading} — {label}", Path(image_root)):
+            if example_grid(run_dir / name, examples[kind], f"{heading} — {label}", example_image):
                 names.append(name)
     return names
 
@@ -199,7 +201,8 @@ def comparison_figures(output_dir, comparison: dict) -> list[str]:
     first, second = comparison["first"]["label"], comparison["second"]["label"]
 
     metrics = [r for r in comparison["overall"]
-               if r["metric"] in ("top1_accuracy", "top3_accuracy", "macro_f1", "weighted_f1")
+               if r["metric"] in ("conditional_top1_accuracy", "conditional_macro_f1",
+                                  "all_attempt_top1_recognition_accuracy", "all_attempt_macro_f1")
                and r["first"] is not None and r["second"] is not None]
     fig, ax = plt.subplots(figsize=(7.5, 4.2))
     xs = range(len(metrics))
@@ -207,7 +210,11 @@ def comparison_figures(output_dir, comparison: dict) -> list[str]:
         bars = ax.bar([x + offset for x in xs], [r[key] for r in metrics], width=0.4,
                       label=label, color=COLORS[key])
         ax.bar_label(bars, fmt="%.3f", fontsize=8)
-    ax.set_xticks(list(xs), [r["metric"].replace("_", " ") for r in metrics])
+    labels = {"conditional_top1_accuracy": "Conditional\nTop-1",
+              "conditional_macro_f1": "Conditional\nmacro F1",
+              "all_attempt_top1_recognition_accuracy": "All-attempt\nTop-1",
+              "all_attempt_macro_f1": "All-attempt\nmacro F1"}
+    ax.set_xticks(list(xs), [labels[r["metric"]] for r in metrics])
     ax.set_ylim(0, 1.1)
     ax.set_ylabel("Score")
     ax.set_title(f"Overall metrics: {first} vs {second} (reported separately)", pad=28)
@@ -226,7 +233,7 @@ def comparison_figures(output_dir, comparison: dict) -> list[str]:
                                      for r in rows], fontstyle="italic")
     ax.set_xlim(0, 1.02)
     ax.set_xlabel("F1 score (sorted by change; * = low support)")
-    ax.set_title(f"Per-species F1: {first} vs {second}", pad=28)
+    ax.set_title(f"All-attempt per-species F1: {first} vs {second}", pad=28)
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2, frameon=False)
     _save(fig, output_dir / "comparison_per_class_f1.png")
     return ["comparison_overall.png", "comparison_per_class_f1.png"]

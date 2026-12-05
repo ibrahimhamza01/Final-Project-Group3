@@ -54,7 +54,7 @@ def _probability(value, column, location):
     return number
 
 
-def read_predictions(path, class_count):
+def read_predictions(path, class_count, *, allow_empty=False):
     """Yield validated (true ID, predicted ID, confidence, probabilities) records."""
     path = Path(path)
     expected_prob_columns = tuple(f"prob_{i}" for i in range(class_count))
@@ -111,7 +111,7 @@ def read_predictions(path, class_count):
                                          "a maximum class probability")
                 yield true_id, pred_id, confidence, probabilities
 
-            if not found_row:
+            if not found_row and not allow_empty:
                 raise ValueError(f"{path}: CSV contains no prediction rows")
         except csv.Error as exc:
             raise ValueError(f"{path}: malformed CSV near line {reader.line_num}: {exc}") from exc

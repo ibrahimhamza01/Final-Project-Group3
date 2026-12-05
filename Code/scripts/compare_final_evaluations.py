@@ -11,6 +11,7 @@ the output is then labeled as a development comparison.
 """
 
 import argparse
+import csv
 import sys
 from pathlib import Path
 
@@ -19,7 +20,7 @@ sys.path.insert(0, str(ROOT / "Code/src"))
 
 from wildquest.evaluation.final_reporting import compare_runs, write_comparison  # noqa: E402
 from wildquest.evaluation.final_runner import (  # noqa: E402
-    DEFAULT_CONFIG_PATH, FinalEvaluationConfig, FinalEvaluationError,
+    DEFAULT_CONFIG_PATH, FinalEvaluationConfig, FinalEvaluationError, checked_output_path,
 )
 
 
@@ -35,9 +36,9 @@ def parse_args(argv=None):
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH,
                         help="read bootstrap_resamples and seed from this config")
     parser.add_argument("--bootstrap-resamples", type=int,
-                        help="override the config; 0 disables the interval")
+                        help="override development resampling; formal results use the frozen settings")
     parser.add_argument("--allow-different-models", action="store_true",
-                        help="compare results whose checkpoint or manifest hashes differ")
+                        help="allow an experimental comparison between different development protocols")
     parser.add_argument("--no-figures", action="store_true")
     args = parser.parse_args(argv)
     if args.bootstrap_resamples is not None and args.bootstrap_resamples < 0:
@@ -54,11 +55,15 @@ def main(argv=None):
         comparison = compare_runs(args.general, args.dmv,
                                   allow_different_models=args.allow_different_models,
                                   bootstrap_resamples=resamples, seed=config.seed)
-        output_dir = args.output_dir or args.general.resolve().parent / "comparison"
+        output_dir = checked_output_path(
+            args.output_dir or args.general.resolve().parent / "comparison", root=ROOT)
         write_comparison(comparison, output_dir, figures=not args.no_figures)
-    except (FinalEvaluationError, OSError, ValueError, KeyError) as exc:
+    except (FinalEvaluationError, OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    print({"development_only": "Development-only comparison",
+           "experimental_cross_protocol": "Experimental development cross-model or cross-protocol comparison",
+           "formal_general_vs_dmv": "Formal General versus DMV comparison"}[comparison["comparison_type"]])
     for note in comparison["observations"]:
         print(f"- {note}")
     print(f"Wrote comparison to {Path(output_dir).resolve()}")

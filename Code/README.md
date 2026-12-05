@@ -82,14 +82,14 @@ See the [model evaluation guide](docs/model_evaluation.md) for the CSV contract,
 
 ## Final Held-Out Evaluation
 
-Evaluate the final selected classifier (or the full CV pipeline) and compare the general and DMV test splits. Held-out splits are refused unless the model and `Code/configs/final_evaluation.json` are frozen and `--confirm-held-out <split>` is passed. During development, use `--split val` or the synthetic demo:
+Evaluate the standalone classifier on validation or generate synthetic reports. Dataset-backed runs verify the manifest, mapping, checkpoint compatibility, and every selected image before inference. Reports include both conditional and all-attempt scores. The shipped configuration is unfrozen. Formal General and DMV evaluation requires an explicit split confirmation, a matching frozen protocol, and the complete canonical population.
 
 ```bash
 python Code/scripts/evaluate_final_model.py --synthetic-demo
-python -m unittest Code/tests/test_final_evaluation.py -v
+python -m unittest Code.tests.test_final_evaluation -v
 ```
 
-See the [final evaluation guide](docs/final_evaluation.md) for the protection rules, metric definitions, outputs, and the formal evaluation checklist.
+See the [final evaluation guide](docs/final_evaluation.md) for validation reproduction, lifecycle and comparison rules, and the formal evaluation checklist. The optional pipeline mode covers the legacy detector and crop classifier. WildQuest V2 requires a separate evaluation extension.
 
 ## Observations and XP
 

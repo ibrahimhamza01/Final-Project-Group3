@@ -12,15 +12,18 @@ import csv
 import json
 import math
 import random
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
 from typing import Iterable, Sequence
 
-from .final_runner import (CLASS_COUNT, HELD_OUT_SPLITS, SPLIT_LABELS, FinalEvaluationError,
-                           as_jsonable)
+from .final_runner import (CLASS_COUNT, ERROR_STAGES, FAILURE_FIELDS, FORMAL_COUNTS,
+                           HELD_OUT_SPLITS, PIPELINE_FIELDS, PIPELINE_OUTCOMES, PRIMARY_POLICY, SPLIT_LABELS,
+                           FinalEvaluationConfig, FinalEvaluationError, Sample, as_jsonable,
+                           canonical_population, json_sha256, load_class_mapping, sha256_file,
+                           validate_protocol)
 from .metrics import confusion_metrics, evaluate_predictions
-from .predictions import load_species, read_predictions
+from .predictions import MAPPING_PATH, load_species, read_predictions
 from .reporting import save_confusion_png, write_confusion_csv, write_csv
 
 TOP_CONFUSIONS = 15
@@ -38,6 +41,14 @@ DENOMINATORS = {
     "recall": "correct predictions of class c / true images of class c (0 if none)",
     "cross_entropy": "mean of -log p(true class) over evaluated images",
     "coverage": "auto-accepted (confidence >= threshold) / evaluated",
+    "conditional_top1_accuracy": "Top-1 hits / successful predictions",
+    "conditional_top3_accuracy": "Top-3 hits / successful predictions with complete Top-3 availability",
+    "conditional_macro_f1": "unweighted mean of successful-prediction class F1 over all 25 species",
+    "all_attempt_top1_recognition_accuracy": "Top-1 hits / all attempted images",
+    "all_attempt_top3_recognition_accuracy": "Top-3 hits / all attempted images when ranks are available",
+    "all_attempt_macro_f1": "unweighted mean over 25 species; unavailable predictions add false negatives",
+    "conditional_per_class": "successful true-class support and species predictions",
+    "all_attempt_per_class": "true-class support includes unavailable predictions; precision uses species predictions",
 }
 
 
@@ -59,13 +70,13 @@ def load_records(predictions_path, expected_split: str | None = None) -> list[di
     Beyond the contract, final reports require a unique ``sample_id`` and a single ``split``.
     """
     path = Path(predictions_path)
-    validated = list(read_predictions(path, CLASS_COUNT))
+    validated = list(read_predictions(path, CLASS_COUNT, allow_empty=True))
     with path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         missing = {"sample_id", "split"} - set(reader.fieldnames or ())
         if missing:
             raise FinalEvaluationError(f"{path}: final evaluation needs columns {sorted(missing)}")
-        extras = [row for row in reader if any((v or "").strip() for v in row.values())]
+        extras = list(reader)
     if len(extras) != len(validated):
         raise FinalEvaluationError(f"{path}: could not align validated rows")
 
@@ -78,6 +89,8 @@ def load_records(predictions_path, expected_split: str | None = None) -> list[di
             raise FinalEvaluationError(f"{path}: duplicate sample_id {sample_id}")
         seen.add(sample_id)
         split = (extra.get("split") or "").strip()
+        if split not in SPLIT_LABELS or extra.get("status", "ok") != "ok":
+            raise FinalEvaluationError(f"{path}: invalid split or successful prediction status for {sample_id}")
         if expected_split is not None and split != expected_split:
             raise FinalEvaluationError(
                 f"{path}: sample {sample_id} has split {split!r}, expected {expected_split!r}. "
@@ -89,6 +102,24 @@ def load_records(predictions_path, expected_split: str | None = None) -> list[di
         elif probs is not None:
             confidence = probs[pred_id]
         top3 = extra.get("top3_correct")
+        ranked_export = extra.get("top3_class_ids")
+        ranked_scores = extra.get("top3_probabilities")
+        if top3 not in (None, "", "0", "1"):
+            raise FinalEvaluationError(f"{path}: invalid Top-3 status for {sample_id}")
+        if ranked_export or ranked_scores:
+            try:
+                ranks = [int(i) for i in (ranked_export or "").split()]
+                if (len(ranks) != 3 or len(set(ranks)) != 3 or ranks[0] != pred_id
+                        or any(i not in range(CLASS_COUNT) for i in ranks)
+                        or top3 != str(int(true_id in ranks))):
+                    raise ValueError
+                if ranked_scores:
+                    scores = [float(p) for p in ranked_scores.split()]
+                    if (len(scores) != 3 or not 0 <= scores[2] <= scores[1] <= scores[0] <= 1
+                            or sum(scores) > 1.00001 or scores[0] != confidence):
+                        raise ValueError
+            except ValueError as exc:
+                raise FinalEvaluationError(f"{path}: invalid Top-3 export for {sample_id}") from exc
         records.append({
             "sample_id": sample_id, "split": split, "local_path": extra.get("local_path", ""),
             "true": true_id, "pred": pred_id, "correct": true_id == pred_id,
@@ -99,25 +130,99 @@ def load_records(predictions_path, expected_split: str | None = None) -> list[di
             "image_height": _float_or_none(extra.get("image_height")),
             "mean_brightness": _float_or_none(extra.get("mean_brightness")),
             "top3_correct": None if top3 in (None, "") else top3 == "1",
+            "has_top3_export": bool(ranked_export and ranked_scores),
             "photo_id": extra.get("photo_id", ""), "observer_id": extra.get("observer_id", ""),
             "license": extra.get("license", ""),
+            "observation_uuid": extra.get("observation_uuid", ""),
+            "photo_url": extra.get("photo_url", ""), "source_snapshot": extra.get("source_snapshot", ""),
         })
     splits = {r["split"] for r in records}
-    if len(splits) != 1:
+    if len(splits) > 1:
         raise FinalEvaluationError(f"{path}: rows come from several splits {sorted(splits)}")
     return records
 
 
-def load_failures(path, expected_split: str | None = None) -> list[dict]:
-    path = Path(path) if path else None
-    if path is None or not path.is_file():
+def load_failures(path, expected_split: str | None = None, *, successful_ids=()) -> list[dict]:
+    if path is None:
         return []
-    with path.open(newline="", encoding="utf-8") as stream:
-        rows = [row for row in csv.DictReader(stream) if any(row.values())]
+    path = Path(path)
+    if not path.is_file():
+        raise FinalEvaluationError(f"Failure CSV does not exist: {path}")
+    with path.open(newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        header = reader.fieldnames or []
+        if not set(FAILURE_FIELDS).issubset(header) or len(set(header)) != len(header):
+            raise FinalEvaluationError(f"{path}: invalid or missing failure CSV columns")
+        rows = list(reader)
+    return validate_failures(rows, expected_split, successful_ids=successful_ids, source=str(path))
+
+
+def validate_failures(rows, expected_split, *, successful_ids=(), source="failure records"):
+    seen, successful = set(), set(successful_ids)
+    class_ids = {str(i) for i in range(CLASS_COUNT)}
+    validated = []
     for row in rows:
-        if expected_split is not None and row.get("split") != expected_split:
-            raise FinalEvaluationError(f"{path}: failure for {row.get('sample_id')} has another split")
-    return rows
+        if not set(FAILURE_FIELDS).issubset(row) or None in row or any(
+                row[field] is None for field in FAILURE_FIELDS):
+            raise FinalEvaluationError(f"{source}: incomplete failure record")
+        sample_id = str(row["sample_id"]).strip()
+        if not sample_id or sample_id in seen:
+            raise FinalEvaluationError(f"{source}: empty or duplicate failure sample_id {sample_id!r}")
+        if sample_id in successful:
+            raise FinalEvaluationError(f"{source}: failure ID {sample_id} overlaps successful predictions")
+        if row["split"] not in SPLIT_LABELS or (expected_split and row["split"] != expected_split):
+            raise FinalEvaluationError(f"{source}: failure {sample_id} has an unexpected split")
+        class_id = str(row["true_class_id"])
+        if class_id not in class_ids:
+            raise FinalEvaluationError(f"{source}: invalid failure class ID {class_id!r} for {sample_id}")
+        stage, status = row["error_stage"], row["status"]
+        valid_error = status == "failed" and stage in ERROR_STAGES and str(row["error_type"]).strip()
+        valid_no_detection = status == stage == "no_detection" and not str(row["error_type"]).strip()
+        if not (valid_error or valid_no_detection) or not str(row["error_message"]).strip():
+            raise FinalEvaluationError(f"{source}: invalid failure status or stage details for {sample_id}")
+        seen.add(sample_id)
+        validated.append({**row, "sample_id": sample_id, "true_class_id": int(class_id)})
+    if len({row["split"] for row in validated}) > 1:
+        raise FinalEvaluationError(f"{source}: mixed failure splits")
+    return validated
+
+
+def reconcile_inventory(inventory, records, failures, split):
+    """Match every selected ID, path, split, and ground-truth class exactly once."""
+    expected = {s.sample_id: (s.split, s.true_class_id, s.local_path) for s in inventory}
+    if len(expected) != len(inventory) or any(not sid or value[0] != split
+                                             for sid, value in expected.items()):
+        raise FinalEvaluationError("Invalid or duplicate selected sample in the inventory")
+    actual = {r["sample_id"]: (r["split"], r["true"], r["local_path"]) for r in records}
+    actual.update({r["sample_id"]: (r["split"], int(r["true_class_id"]), r["local_path"])
+                   for r in failures})
+    missing, extra = sorted(expected.keys() - actual.keys()), sorted(actual.keys() - expected.keys())
+    mismatch = sorted(k for k in actual.keys() & expected.keys() if actual[k] != expected[k])
+    if missing or extra or mismatch or len(actual) != len(records) + len(failures):
+        raise FinalEvaluationError(f"Selected samples do not reconcile with outcomes. "
+                                   f"Missing {missing[:5]}, unexpected {extra[:5]}, mismatched {mismatch[:5]}")
+
+
+def reconcile_pipeline(rows, records, failures, split):
+    indexed = {r["sample_id"]: r for r in records}
+    for row in rows:
+        if row["status"] == "ok":
+            record = indexed.get(row["sample_id"])
+            if (record is None
+                    or (row["split"], row["local_path"], int(row["true_class_id"]),
+                        int(row["pred_class_id"]), float(row["confidence"]),
+                        row["top3_correct"] in ("1", 1), row["outcome"])
+                    != (record["split"], record["local_path"], record["true"], record["pred"],
+                        record["confidence"], record["top3_correct"],
+                        "recognized" if record["correct"] else "misidentified")):
+                raise FinalEvaluationError(f"Pipeline prediction mismatch for {row['sample_id']}")
+        elif row["outcome"] not in PIPELINE_OUTCOMES[2:]:
+            raise FinalEvaluationError(f"Invalid unavailable pipeline outcome for {row['sample_id']}")
+    pipeline_failures = validate_failures(
+        [{k: r[k] for k in FAILURE_FIELDS} for r in rows if r["status"] != "ok"], split)
+    if (Counter(r["sample_id"] for r in rows) != Counter(r["sample_id"] for r in [*records, *failures])
+            or pipeline_failures != failures):
+        raise FinalEvaluationError("Pipeline outcomes and recorded failures do not reconcile")
 
 
 # --------------------------------------------------------------------------------------
@@ -191,8 +296,7 @@ def _per_class_rows(per_class: list[dict], confusion: list[list[int]], species,
         fp_source = max(((i, confusion[i][c]) for i in range(len(confusion))
                          if i != c and confusion[i][c]),
                         key=lambda item: (item[1], -item[0]), default=(None, 0))
-        confidences = [r["confidence"] for r in records
-                       if r["true"] == c and r["confidence"] is not None]
+        confidences = [r["probs"][c] for r in records if r["true"] == c and r["probs"] is not None]
         rows.append({
             **row, "scientific_name": species[c],
             "false_positives": row["predicted_count"] - row["correct"],
@@ -215,16 +319,21 @@ def confusion_pairs(confusion: list[list[int]], species, limit=TOP_CONFUSIONS) -
              "share_of_true_class": n / sum(confusion[i])} for i, j, n in pairs[:limit]]
 
 
-def macro_f1_from_pairs(pairs: Sequence[tuple[int, int]]) -> tuple[float, float]:
+def macro_f1_from_pairs(pairs: Sequence[tuple[int, int | None]]) -> tuple[float, float]:
     """(accuracy, macro F1) via the shared confusion_metrics implementation."""
     matrix = [[0] * CLASS_COUNT for _ in range(CLASS_COUNT)]
+    unavailable = [0] * CLASS_COUNT
     for t, p in pairs:
-        matrix[t][p] += 1
-    metrics, _ = confusion_metrics(matrix)
+        if p is None:
+            unavailable[t] += 1
+        else:
+            matrix[t][p] += 1
+    metrics, _ = confusion_metrics(matrix, unavailable=unavailable)
     return metrics["top1_accuracy"], metrics["macro_f1"]
 
 
-def bootstrap_intervals(records: Sequence[dict], resamples: int, seed: int) -> dict | None:
+def bootstrap_intervals(records: Sequence[dict], resamples: int, seed: int, *,
+                        denominator="conditional_successful_predictions") -> dict | None:
     """Percentile bootstrap 95% intervals for accuracy and macro F1 (images resampled)."""
     if resamples < 1 or not records:
         return None
@@ -238,7 +347,8 @@ def bootstrap_intervals(records: Sequence[dict], resamples: int, seed: int) -> d
     accs.sort()
     f1s.sort()
     lo, hi = 2.5, 97.5
-    return {"resamples": resamples, "seed": seed, "level": 0.95,
+    return {"resamples": resamples, "seed": seed, "level": 0.95, "unit": "image",
+            "denominator": denominator,
             "top1_accuracy": [_percentile(accs, lo), _percentile(accs, hi)],
             "macro_f1": [_percentile(f1s, lo), _percentile(f1s, hi)]}
 
@@ -282,6 +392,8 @@ def condition_analysis(records: Sequence[dict]) -> list[dict]:
 
 
 def attribution(record: dict) -> str:
+    if record.get("split") == "synthetic":
+        return "Synthetic fixture metadata"
     parts = [f"iNaturalist photo {record['photo_id']}" if record.get("photo_id") else "Photo",
              f"observer {record['observer_id']}" if record.get("observer_id") else None,
              record.get("license") or "license unknown"]
@@ -319,57 +431,121 @@ def select_examples(records: Sequence[dict], kind: str, count: int, species) -> 
         raise ValueError("kind must be 'correct' or 'incorrect'")
     return [{"sample_id": r["sample_id"], "local_path": r["local_path"],
              "true_species": species[r["true"]], "predicted_species": species[r["pred"]],
-             "confidence": r["confidence"], "attribution": attribution(r)} for r in chosen]
+             "confidence": r["confidence"], "attribution": attribution(r),
+             **{k: r.get(k, "") for k in ("photo_id", "observer_id", "license", "photo_url",
+                                          "observation_uuid", "source_snapshot")}} for r in chosen]
 
 
 def compute_split_report(predictions_path, *, split: str, failures: Sequence[dict] = (),
                          mode: str = "classifier", review_threshold: float | None = None,
                          high_confidence: float = 0.9, bootstrap_resamples: int = 0,
-                         seed: int = 42, pipeline_records: Sequence[dict] | None = None) -> dict:
+                         seed: int = 42, pipeline_records: Sequence[dict] | None = None,
+                         origin: str | None = None, inventory=None) -> dict:
     """All metrics and analyses for one split. Nothing is written to disk."""
     species = load_species()
     records = load_records(predictions_path, expected_split=split)
-    result = evaluate_predictions(predictions_path)
-    metrics = dict(result.metrics)
+    failures = validate_failures(failures, split, successful_ids=(r["sample_id"] for r in records))
+    if inventory is not None:
+        reconcile_inventory(inventory, records, failures, split)
+    origin = origin or ("synthetic" if split == "synthetic" else "imported")
     evaluated, attempted = len(records), len(records) + len(failures)
+    if not attempted:
+        raise FinalEvaluationError("No attempted samples: prediction and failure files are both empty")
     if pipeline_records is not None:
-        attempted = len(pipeline_records)
-        if attempted != evaluated + len(failures):
-            raise FinalEvaluationError("Pipeline outcomes do not match predictions + failures")
+        reconcile_pipeline(pipeline_records, records, failures, split)
 
-    metrics["weighted_f1"] = math.fsum(r["f1"] * r["support"] for r in result.per_class) / evaluated
-    metrics["accuracy_over_attempted"] = metrics["correct"] / attempted
-    if all(r["cross_entropy"] is not None for r in records):
+    missing = Counter(f["true_class_id"] for f in failures)
+    unavailable = [missing[i] for i in range(CLASS_COUNT)]
+    if evaluated:
+        result = evaluate_predictions(predictions_path)
+        metrics, per_class, confusion = dict(result.metrics), result.per_class, result.confusion_matrix
+        metrics["weighted_f1"] = math.fsum(r["f1"] * r["support"] for r in per_class) / evaluated
+    else:
+        confusion = [[0] * CLASS_COUNT for _ in range(CLASS_COUNT)]
+        metrics = dict.fromkeys(("top1_accuracy", "top3_accuracy", "macro_f1", "macro_precision",
+                                 "macro_recall", "weighted_f1"))
+        metrics.update(correct=0, total=0)
+        per_class = [{"class_id": i, "support": 0, "predicted_count": 0, "correct": 0,
+                      "precision": None, "recall": None, "f1": None} for i in range(CLASS_COUNT)]
+    if evaluated and all(r["cross_entropy"] is not None for r in records):
         metrics["cross_entropy"] = math.fsum(r["cross_entropy"] for r in records) / evaluated
-        metrics["cross_entropy_source"] = "logits"
-    elif all(r["probs"] is not None for r in records):
+        metrics["cross_entropy_source"] = {
+            "synthetic": "synthetic fixture probabilities",
+            "dataset": "measured classifier logits",
+            "imported": "supplied CSV values (unverified provenance)",
+        }[origin]
+    elif evaluated and all(r["probs"] is not None for r in records):
         metrics["cross_entropy"] = math.fsum(-math.log(max(r["probs"][r["true"]], 1e-12))
                                              for r in records) / evaluated
         metrics["cross_entropy_source"] = "probabilities (clamped at 1e-12)"
-    if mode == "pipeline":
+    if evaluated and mode == "pipeline" and all(r["top3_correct"] is not None for r in records):
         metrics["top3_accuracy"] = sum(bool(r["top3_correct"]) for r in records) / evaluated
+    top3 = metrics.get("top3_accuracy")
+    all_metrics, all_per_class = confusion_metrics(confusion, unavailable=unavailable)
+    # With zero successful predictions, Top-3 is zero when the export supports ranked output.
+    with Path(predictions_path).open(newline="", encoding="utf-8-sig") as stream:
+        header = next(csv.reader(stream), [])
+    ranked_export = "prob_0" in header or "top3_correct" in header
+    all_top3 = (0.0 if not evaluated and ranked_export else None) if top3 is None else (
+        round(top3 * evaluated) / attempted)
+    metrics.update(
+        accuracy_over_attempted=all_metrics["top1_accuracy"],
+        conditional_top1_accuracy=metrics["top1_accuracy"], conditional_top3_accuracy=top3,
+        conditional_macro_f1=metrics["macro_f1"],
+        all_attempt_top1_recognition_accuracy=all_metrics["top1_accuracy"],
+        all_attempt_top3_recognition_accuracy=all_top3, all_attempt_macro_f1=all_metrics["macro_f1"])
 
-    per_class = _per_class_rows(result.per_class, result.confusion_matrix, species, records)
+    per_class = _per_class_rows(per_class, confusion, species, records)
+    all_per_class = _per_class_rows(all_per_class, confusion, species, records)
+    stages_by_class = defaultdict(Counter)
+    for failure in failures:
+        stages_by_class[failure["true_class_id"]][failure["error_stage"]] += 1
+    for row in all_per_class:
+        row["unavailable_predictions"] = missing[row["class_id"]]
     ranked = sorted((r for r in per_class if r["support"]),
                     key=lambda r: (-r["f1"], -r["support"], r["class_id"]))
     high_conf_errors = sorted((r for r in records if not r["correct"] and r["confidence"] is not None
                                and r["confidence"] >= high_confidence),
                               key=lambda r: (-r["confidence"], r["sample_id"]))
+    no_detection = sum(f["status"] == "no_detection" for f in failures)
+    run_status = ("completed" if evaluated else "completed_without_predictions"
+                  if no_detection == attempted else "failed")
+    attempts = records + [{"true": f["true_class_id"], "pred": None} for f in failures]
+    latency_input = records if pipeline_records is None else [
+        {"latency_ms": _float_or_none(str(r["latency_ms"]))} for r in pipeline_records]
+    latency = latency_summary(latency_input)
+    if latency:
+        latency["source"] = (
+            "Synthetic fixture timings" if origin == "synthetic" else
+            "Imported timings with unverified measurement scope" if origin == "imported" else
+            "End-to-end pipeline latency (image decoding, detection and classification)" if pipeline_records is not None else
+            "Batched amortized classifier latency (transfer and forward pass, excludes image decoding)")
+        latency["population"] = "all attempted images" if pipeline_records is not None else (
+            "successful predictions with recorded timing")
     summary = {
         "split": split, "split_label": SPLIT_LABELS[split], "held_out": split in HELD_OUT_SPLITS,
-        "mode": mode,
+        "mode": mode, "origin": origin, "status": run_status,
+        "probability_export": ("limited Top-3 species probabilities" if pipeline_records is not None
+                               else "full class probabilities" if "prob_0" in header
+                               else "supplied prediction fields"),
         "counts": {"attempted": attempted, "evaluated": evaluated, "failed": len(failures),
-                   "failed_by_stage": dict(Counter(f.get("error_stage", "") for f in failures))},
+                   "no_detection": no_detection, "error_samples": len(failures) - no_detection,
+                   "failed_by_stage": dict(Counter(f["error_stage"] for f in failures)),
+                   "failed_by_class": {str(k): missing[k] for k in sorted(missing)},
+                   "failed_by_class_and_stage": {str(k): dict(stages_by_class[k])
+                                                 for k in sorted(stages_by_class)}},
         "denominators": DENOMINATORS,
         "metrics": metrics,
         "bootstrap_95ci": bootstrap_intervals(records, bootstrap_resamples, seed),
+        "all_attempt_bootstrap_95ci": bootstrap_intervals(
+            attempts, bootstrap_resamples, seed, denominator="all_attempted_images"),
         "confidence": confidence_summary(records),
         # Pipeline latency covers every attempted image, including no-detection ones.
-        "latency_ms": latency_summary(records if pipeline_records is None else [
-            {"latency_ms": _float_or_none(str(r["latency_ms"]))} for r in pipeline_records]),
-        "threshold_report": (None if review_threshold is None
+        "latency_ms": latency,
+        "standalone_request_latency_ms": None,
+        "threshold_report": (None if review_threshold is None or not evaluated
                              else threshold_report(records, review_threshold, attempted)),
-        "top_confusions": confusion_pairs(result.confusion_matrix, species),
+        "top_confusions": confusion_pairs(confusion, species),
         "strongest_classes": [_brief(r) for r in ranked[:STRONG_WEAK_COUNT]],
         "weakest_classes": [_brief(r) for r in ranked[::-1][:STRONG_WEAK_COUNT]],
         "high_confidence_cutoff": high_confidence,
@@ -377,7 +553,8 @@ def compute_split_report(predictions_path, *, split: str, failures: Sequence[dic
         "pipeline": None if pipeline_records is None else pipeline_summary(pipeline_records, species),
     }
     return {"summary": as_jsonable(summary), "per_class": per_class, "records": records,
-            "confusion": result.confusion_matrix, "species": species,
+            "confusion": confusion, "all_attempt_per_class": all_per_class,
+            "unavailable": unavailable, "species": species, "latency_records": latency_input,
             "high_confidence_errors": high_conf_errors,
             "conditions": condition_analysis(records)}
 
@@ -412,10 +589,10 @@ def pipeline_summary(pipeline_records: Sequence[dict], species) -> dict:
         "end_to_end_recognition_accuracy": outcomes["recognized"] / n,
         "end_to_end_top3_accuracy": sum(r.get("top3_correct") in (1, "1")
                                         for r in pipeline_records) / n,
-        "classification_accuracy_given_detection": (outcomes["recognized"] / classified
-                                                    if classified else None),
-        "primary_detection_policy": "highest detector confidence, then larger box, then "
-                                    "earlier detection; ground truth is never used",
+        "classification_success_coverage": classified / n,
+        "classification_success_given_detection": classified / detected if detected else None,
+        "conditional_classification_accuracy": outcomes["recognized"] / classified if classified else None,
+        "primary_detection_policy": PRIMARY_POLICY,
         "per_class": per_class,
     }
 
@@ -430,7 +607,11 @@ PER_CLASS_FIELDS = ["class_id", "scientific_name", "support", "predicted_count",
                     "most_common_false_positive_source", "false_positive_source_count",
                     "mean_confidence_true_class"]
 EXAMPLE_FIELDS = ["sample_id", "local_path", "true_species", "predicted_species", "confidence",
-                  "attribution"]
+                  "attribution", "photo_id", "observer_id", "license", "photo_url",
+                  "observation_uuid", "source_snapshot"]
+MISTAKE_FIELDS = ["sample_id", "local_path", "true_id", "true_species", "predicted_id",
+                  "predicted_species", "predicted_confidence", "true_class_probability",
+                  "cross_entropy", "attribution", "photo_url"]
 
 
 def _mistake_rows(records, species):
@@ -443,12 +624,13 @@ def _mistake_rows(records, species):
                      "predicted_id": r["pred"], "predicted_species": species[r["pred"]],
                      "predicted_confidence": r["confidence"],
                      "true_class_probability": None if r["probs"] is None else r["probs"][r["true"]],
-                     "cross_entropy": r["cross_entropy"], "attribution": attribution(r)})
+                     "cross_entropy": r["cross_entropy"], "attribution": attribution(r),
+                     "photo_url": r["photo_url"]})
     return sorted(rows, key=lambda row: (-(row["predicted_confidence"] or 0), row["sample_id"]))
 
 
 def write_split_reports(run_dir, report: dict, *, figures: bool = True, examples_per_figure: int = 8,
-                        image_root: Path | None = None, training_history=None) -> list[str]:
+                        example_image=None, training_history=None) -> list[str]:
     """Write every report file for one split into ``run_dir``; return the file names."""
     run_dir = Path(run_dir)
     summary, species = report["summary"], report["species"]
@@ -460,19 +642,24 @@ def write_split_reports(run_dir, report: dict, *, figures: bool = True, examples
         return run_dir / name
 
     write_csv(add("per_class.csv"), PER_CLASS_FIELDS, report["per_class"])
+    write_csv(add("all_attempt_per_class.csv"), [*PER_CLASS_FIELDS, "unavailable_predictions"],
+              report["all_attempt_per_class"])
     write_confusion_csv(add("confusion_matrix.csv"), confusion, species)
+    labels = [f"{i:02d}:{name}" for i, name in enumerate(species)]
+    with add("all_attempt_confusion_matrix.csv").open("x", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["true\\predicted", *labels, "unavailable_prediction"])
+        writer.writerows([label, *row, missing] for label, row, missing in
+                         zip(labels, confusion, report["unavailable"]))
     write_csv(add("top_confusions.csv"), ["true_class_id", "true_species", "pred_class_id",
                                           "predicted_species", "count", "share_of_true_class"],
               summary["top_confusions"])
     mistakes = _mistake_rows(records, species)
-    write_csv(add("mistakes.csv"), list(mistakes[0]) if mistakes else
-              ["sample_id", "local_path", "true_id", "true_species", "predicted_id",
-               "predicted_species", "predicted_confidence", "true_class_probability",
-               "cross_entropy", "attribution"], mistakes)
+    write_csv(add("mistakes.csv"), MISTAKE_FIELDS, mistakes)
     cutoff = summary["high_confidence_cutoff"]
-    write_csv(add("high_confidence_errors.csv"),
-              list(mistakes[0]) if mistakes else ["sample_id"],
-              [m for m in mistakes if (m["predicted_confidence"] or 0) >= cutoff])
+    write_csv(add("high_confidence_errors.csv"), MISTAKE_FIELDS,
+              [m for m in mistakes if m["predicted_confidence"] is not None
+               and m["predicted_confidence"] >= cutoff])
     write_csv(add("condition_analysis.csv"), ["factor", "bucket", "images", "accuracy"],
               report["conditions"])
     examples = {kind: select_examples(records, kind, examples_per_figure, species)
@@ -486,14 +673,15 @@ def write_split_reports(run_dir, report: dict, *, figures: bool = True, examples
 
     add("summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n",
                                    encoding="utf-8")
-    add("report.md").write_text(format_split_markdown(summary, report["per_class"]),
+    add("report.md").write_text(format_split_markdown(summary),
                                 encoding="utf-8")
 
-    title = f"WildQuest {summary['split_label']} confusion matrix ({summary['mode']})"
-    save_confusion_png(add("confusion_matrix.png"), confusion, species, title=title)
-    if figures:
+    title = f"WildQuest {summary['split_label']} confusion matrix ({summary['mode']}, successful predictions)"
+    if figures and records:
+        save_confusion_png(add("confusion_matrix.png"), confusion, species, title=title)
+    if figures and (records or summary["latency_ms"] or training_history):
         from . import final_plots
-        written += final_plots.split_figures(run_dir, report, examples, image_root=image_root,
+        written += final_plots.split_figures(run_dir, report, examples, example_image=example_image,
                                              training_history=training_history)
     return written
 
@@ -506,31 +694,37 @@ def _num(value, digits=4):
     return "n/a" if value is None else f"{value:.{digits}f}"
 
 
-def format_split_markdown(summary: dict, per_class: Sequence[dict]) -> str:
+def format_split_markdown(summary: dict) -> str:
     m, c = summary["metrics"], summary["counts"]
-    ci = summary.get("bootstrap_95ci")
+    origin = summary["origin"]
     lines = [
         f"# WildQuest final evaluation: {summary['split_label']} ({summary['mode']})", "",
-        ("**Held-out split.** Do not tune, retrain, or choose thresholds with these results."
-         if summary["held_out"] else
-         "Development split (not a held-out result)."), "",
+        {"synthetic": "Development-only synthetic fixture with generated predictions and timing.",
+         "imported": "Imported CSV scoring. Original population coverage and inference provenance are unverified.",
+         "dataset": "Dataset-backed held-out inference." if summary["held_out"] else
+                    "Dataset-backed validation inference."}[origin], "",
+        f"Run status · **{summary['status']}**", "",
         "## Sample counts", "",
         "| Attempted | Evaluated | Failed |", "|---:|---:|---:|",
         f"| {c['attempted']:,} | {c['evaluated']:,} | {c['failed']:,} |", "",
         "## Overall metrics", "",
         "| Metric | Value | Denominator |", "|---|---:|---|",
-        f"| Top-1 accuracy | {_pct(m['top1_accuracy'])} | evaluated images |",
-        f"| Top-3 accuracy | {_pct(m.get('top3_accuracy'))} | evaluated images |",
-        f"| Accuracy over attempted | {_pct(m['accuracy_over_attempted'])} | attempted images (failures = wrong) |",
-        f"| Macro F1 | {_num(m['macro_f1'])} | 25 classes, unweighted |",
-        f"| Weighted F1 | {_num(m['weighted_f1'])} | weighted by support |",
-        f"| Macro precision / recall | {_num(m['macro_precision'])} / {_num(m['macro_recall'])} | 25 classes |",
-        f"| Cross-entropy | {_num(m.get('cross_entropy'))} | evaluated images |",
+        f"| Conditional Top-1 | {_pct(m['conditional_top1_accuracy'])} | successful predictions |",
+        f"| Conditional Top-3 | {_pct(m['conditional_top3_accuracy'])} | successful predictions |",
+        f"| Conditional macro F1 | {_num(m['conditional_macro_f1'])} | 25 classes, successful predictions |",
+        f"| All-attempt Top-1 recognition | {_pct(m['all_attempt_top1_recognition_accuracy'])} | attempted images |",
+        f"| All-attempt Top-3 recognition | {_pct(m['all_attempt_top3_recognition_accuracy'])} | attempted images |",
+        f"| All-attempt macro F1 | {_num(m['all_attempt_macro_f1'])} | 25 classes, all attempted images |",
+        f"| Conditional weighted F1 | {_num(m['weighted_f1'])} | weighted by successfully predicted support |",
+        f"| Conditional macro precision / recall | {_num(m['macro_precision'])} / {_num(m['macro_recall'])} | 25 classes |",
+        f"| Cross-entropy | {_num(m.get('cross_entropy'))} | successful predictions ({m.get('cross_entropy_source', 'unavailable')}) |",
     ]
-    if ci:
-        lines += ["", f"Bootstrap 95% intervals ({ci['resamples']} resamples, seed {ci['seed']}): "
-                  f"accuracy {_pct(ci['top1_accuracy'][0])}–{_pct(ci['top1_accuracy'][1])}, "
-                  f"macro F1 {_num(ci['macro_f1'][0])}–{_num(ci['macro_f1'][1])}."]
+    for key, label in (("bootstrap_95ci", "Conditional"),
+                       ("all_attempt_bootstrap_95ci", "All-attempt")):
+        if ci := summary.get(key):
+            lines += ["", f"{label} bootstrap 95% intervals ({ci['resamples']} image resamples, "
+                      f"seed {ci['seed']}) · Top-1 {_pct(ci['top1_accuracy'][0])}–{_pct(ci['top1_accuracy'][1])}, "
+                      f"macro F1 {_num(ci['macro_f1'][0])}–{_num(ci['macro_f1'][1])}."]
     t = summary.get("threshold_report")
     if t:
         lines += ["", f"## Confidence threshold {t['threshold']:.2f} (supplied, not tuned here)", "",
@@ -541,16 +735,18 @@ def format_split_markdown(summary: dict, per_class: Sequence[dict]) -> str:
                   f"{_pct(t['overall_accuracy_before_filtering'])} | {t['high_confidence_incorrect']:,} |"]
     lat = summary.get("latency_ms")
     if lat:
-        lines += ["", f"Latency (ms/image): mean {lat['mean_ms']:.2f}, median {lat['median_ms']:.2f}, "
+        lines += ["", f"{lat['source']} in ms for {lat['population']} · "
+                  f"mean {lat['mean_ms']:.2f}, median {lat['median_ms']:.2f}, "
                   f"p95 {lat['p95_ms']:.2f}, max {lat['max_ms']:.2f}."]
     p = summary.get("pipeline")
     if p:
         o = p["outcomes"]
         lines += ["", "## End-to-end CV pipeline", "",
-                  f"- Detection coverage: {_pct(p['detection_coverage'])}",
+                  f"- Image-level detection coverage over attempts · {_pct(p['detection_coverage'])}",
+                  f"- Classification success coverage over attempts · {_pct(p['classification_success_coverage'])}",
                   f"- End-to-end recognition accuracy: {_pct(p['end_to_end_recognition_accuracy'])}",
-                  f"- Classification accuracy given a detection: "
-                  f"{_pct(p['classification_accuracy_given_detection'])}",
+                  f"- Conditional classification accuracy over successfully classified images · "
+                  f"{_pct(p['conditional_classification_accuracy'])}",
                   "- Outcomes: " + ", ".join(f"{k} {v}" for k, v in o.items()),
                   f"- Primary detection: {p['primary_detection_policy']}"]
     for title, key in (("Strongest species (F1)", "strongest_classes"),
@@ -565,7 +761,7 @@ def format_split_markdown(summary: dict, per_class: Sequence[dict]) -> str:
         lines += [f"| *{r['true_species']}* | *{r['predicted_species']}* | {r['count']} | "
                   f"{_pct(r['share_of_true_class'])} |" for r in summary["top_confusions"][:10]]
     else:
-        lines.append("No misclassifications.")
+        lines.append("No successful species predictions." if not c["evaluated"] else "No misclassifications.")
     lines += ["", f"High-confidence errors (confidence ≥ {summary['high_confidence_cutoff']:.2f}): "
               f"{summary['high_confidence_errors']}", "",
               "Metric definitions: see Code/docs/final_evaluation.md. Per-class details: "
@@ -577,20 +773,158 @@ def format_split_markdown(summary: dict, per_class: Sequence[dict]) -> str:
 # General test vs DMV test comparison
 # --------------------------------------------------------------------------------------
 
+REQUIRED_OUTPUTS = {
+    "run_status.json", "summary.json", "evaluation_metadata.json", "predictions.csv",
+    "failed_samples.csv", "selected_samples.csv", "per_class.csv", "all_attempt_per_class.csv",
+    "confusion_matrix.csv", "all_attempt_confusion_matrix.csv", "report.md",
+}
+
+
+def _read_json(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise FinalEvaluationError(f"Expected a JSON object in {path}")
+    return data
+
+
+def _read_inventory(path):
+    with path.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        header = reader.fieldnames or []
+        if len(header) != len(Sample.__dataclass_fields__) or set(header) != Sample.__dataclass_fields__.keys():
+            raise FinalEvaluationError(f"Invalid selected sample inventory: {path}")
+        return [Sample(**{**row, "true_class_id": int(row["true_class_id"])}) for row in reader]
+
+
 def load_run(run_dir) -> dict:
-    run_dir = Path(run_dir)
+    run_dir = Path(run_dir).resolve()
+    if any((run_dir / name).exists() for name in (
+            "RUN_FAILED.txt", "RUN_INTERRUPTED.txt", "RUN_INCOMPLETE.txt", ".run_status.json.tmp")):
+        raise FinalEvaluationError(f"Run is failed, interrupted or incomplete: {run_dir}")
     try:
-        summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
-        with (run_dir / "per_class.csv").open(newline="", encoding="utf-8") as stream:
-            per_class = list(csv.DictReader(stream))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise FinalEvaluationError(f"{run_dir} is not a final evaluation result: {exc}") from exc
-    metadata_path = run_dir / "evaluation_metadata.json"
-    metadata = (json.loads(metadata_path.read_text(encoding="utf-8"))
-                if metadata_path.is_file() else None)
-    predictions = run_dir / "predictions.csv"
-    return {"dir": run_dir.resolve(), "summary": summary, "per_class": per_class,
-            "metadata": metadata, "predictions": predictions if predictions.is_file() else None}
+        state = _read_json(run_dir / "run_status.json")
+        if state.get("status") != "completed":
+            raise FinalEvaluationError(f"Run is not completed: {run_dir} ({state.get('status')})")
+        summary = _read_json(run_dir / "summary.json")
+        metadata = _read_json(run_dir / "evaluation_metadata.json")
+        outputs = state.get("outputs")
+        if (not isinstance(outputs, list) or outputs != metadata.get("outputs")
+                or not REQUIRED_OUTPUTS.issubset(outputs) or any(
+                    not isinstance(name, str) or Path(name).name != name
+                    or not (run_dir / name).is_file() for name in outputs)):
+            raise FinalEvaluationError(f"Missing or invalid required run artifacts: {run_dir}")
+        split = summary.get("split")
+        if split not in SPLIT_LABELS or metadata.get("schema_version") != 2 or any(
+                summary.get(k) is None or summary.get(k) != metadata.get(k)
+                for k in ("split", "mode", "status", "origin", "counts", "held_out")):
+            raise FinalEvaluationError(f"Summary and required metadata disagree: {run_dir}")
+        if (summary["status"] != "completed" or summary["held_out"] != (split in HELD_OUT_SPLITS)
+                or summary.get("split_label") != SPLIT_LABELS[split]
+                or metadata.get("split_label") != SPLIT_LABELS[split]
+                or summary["origin"] not in {"dataset", "synthetic", "imported"}):
+            raise FinalEvaluationError(f"Invalid run status, origin or split: {run_dir}")
+        if metadata.get("effective_config_sha256") != json_sha256({
+                "config": metadata.get("evaluation_config"), "protocol": metadata.get("evaluation_protocol")}):
+            raise FinalEvaluationError(f"Effective configuration hash mismatch: {run_dir}")
+        predictions = run_dir / "predictions.csv"
+        records = load_records(predictions, expected_split=split)
+        failures = load_failures(run_dir / "failed_samples.csv", expected_split=split,
+                                 successful_ids=(r["sample_id"] for r in records))
+        inventory = _read_inventory(run_dir / "selected_samples.csv")
+        recomputed = compute_split_report(predictions, split=split, failures=failures,
+                                          mode=summary["mode"], origin=summary["origin"],
+                                          inventory=inventory)
+        counts = {**recomputed["summary"]["counts"], "selected": len(inventory)}
+        if counts != summary["counts"] or not records:
+            raise FinalEvaluationError(f"Run counts disagree with reconciled outcomes: {run_dir}")
+        for key, value in recomputed["summary"]["metrics"].items():
+            if summary["metrics"].get(key) != value:
+                raise FinalEvaluationError(f"Metric {key} disagrees with reconciled outcomes: {run_dir}")
+    except (OSError, KeyError, TypeError, csv.Error, json.JSONDecodeError) as exc:
+        raise FinalEvaluationError(f"Missing or invalid run artifacts in {run_dir}: {exc}") from exc
+    return {"dir": run_dir, "summary": summary, "per_class": recomputed["all_attempt_per_class"],
+            "confusion": recomputed["confusion"], "metadata": metadata, "records": records,
+            "inventory": inventory}
+
+
+def _formal_protocol(run):
+    metadata, summary = run["metadata"], run["summary"]
+    directory, split = run["dir"], summary["split"]
+    if (metadata.get("formal_result") is not True or metadata.get("held_out_confirmed") is not True
+            or metadata.get("image_access_authorized") is not True
+            or metadata["origin"] != "dataset" or metadata.get("predictions_source") != "manifest"
+            or metadata.get("population_provenance") != "verified_manifest_selection"):
+        raise FinalEvaluationError(f"Formal comparison requires authorized dataset inference: {directory}")
+    protocol = metadata.get("evaluation_protocol")
+    validate_protocol(protocol)
+    config = FinalEvaluationConfig.from_dict(metadata.get("evaluation_config"))
+    expected, digest = canonical_population(split)
+    if (len(run["inventory"]) != FORMAL_COUNTS[split] or set(run["inventory"]) != set(expected)):
+        raise FinalEvaluationError(f"Incomplete or noncanonical formal sample population: {directory}")
+    if (protocol["manifest_sha256"] != digest
+            or protocol["class_mapping_sha256"] != sha256_file(MAPPING_PATH)
+            or _meta(run, "dataset", "class_mapping") != load_class_mapping(MAPPING_PATH)):
+        raise FinalEvaluationError(f"Formal result does not use the frozen manifest or mapping: {directory}")
+    checks = (
+        ("mode", summary["mode"], protocol["mode"]),
+        ("architecture", _meta(run, "classifier", "architecture"), protocol["architecture"]),
+        ("checkpoint hash", _meta(run, "classifier", "checkpoint_sha256"), protocol["checkpoint_sha256"]),
+        ("manifest hash", _meta(run, "dataset", "manifest_sha256"), protocol["manifest_sha256"]),
+        ("class mapping hash", _meta(run, "dataset", "class_mapping_sha256"), protocol["class_mapping_sha256"]),
+        ("preprocessing", metadata.get("preprocessing"), protocol["preprocessing"]),
+        ("confidence policy", {
+            "review_threshold": metadata.get("review_threshold"),
+            "high_confidence_cutoff": metadata.get("high_confidence_cutoff"),
+        }, protocol["confidence_policy"]),
+    )
+    for name, actual, value in checks:
+        if actual != value:
+            raise FinalEvaluationError(f"Missing or inconsistent formal {name}: {directory}")
+    if ("review_threshold" not in metadata or config.frozen_protocol != protocol
+            or config.final_model_selected is not True or config.mode != protocol["mode"]
+            or config.checkpoint_sha256 != protocol["checkpoint_sha256"]
+            or config.run_id != metadata.get("run_id") or not config.run_id
+            or {"review_threshold": config.review_threshold, "high_confidence_cutoff": config.high_confidence}
+            != protocol["confidence_policy"]):
+        raise FinalEvaluationError(f"Missing or inconsistent formal frozen configuration: {directory}")
+    runtime = protocol["runtime"]
+    if (runtime["device"] != config.device or runtime["seed"] != config.seed
+            or protocol["bootstrap"] != {"resamples": config.bootstrap_resamples, "seed": config.seed}
+            or (protocol["mode"] == "classifier" and
+                (runtime["batch_size"], runtime["num_workers"]) != (config.batch_size, config.num_workers))
+            or (protocol["mode"] == "pipeline" and
+                (protocol["detector"]["detector_device"], protocol["detector"]["detector_threshold"])
+                != (config.pipeline.detector_device, config.pipeline.detector_threshold))):
+        raise FinalEvaluationError(f"Formal runtime or detector settings disagree with frozen configuration: {directory}")
+    if "integrity_report.json" not in metadata["outputs"]:
+        raise FinalEvaluationError(f"Missing formal image integrity report: {directory}")
+    integrity = _read_json(directory / "integrity_report.json")
+    if (integrity.get("status") != "verified" or integrity.get("failures") != []
+            or integrity.get("split") != split or integrity.get("selected") != len(expected)
+            or integrity.get("verified") != len(expected) or any(
+                integrity.get(key) != protocol[key] for key in
+                ("manifest_sha256", "class_mapping_sha256", "checkpoint_sha256"))):
+        raise FinalEvaluationError(f"Missing or inconsistent formal integrity verification: {directory}")
+    if protocol["mode"] == "pipeline":
+        detector = metadata.get("detector")
+        if not isinstance(detector, dict) or {k: v for k, v in detector.items() if k != "model_bundle"} != protocol["detector"]:
+            raise FinalEvaluationError(f"Missing or inconsistent formal detector identity or settings: {directory}")
+        if ("pipeline_outcomes.csv" not in metadata["outputs"]
+                or any(not r["has_top3_export"] or r["probs"] is not None for r in run["records"])):
+            raise FinalEvaluationError(f"Missing or invalid limited-probability pipeline export: {directory}")
+        with (directory / "pipeline_outcomes.csv").open(newline="", encoding="utf-8") as stream:
+            outcomes = csv.DictReader(stream, strict=True)
+            if not set(PIPELINE_FIELDS).issubset(outcomes.fieldnames or ()):
+                raise FinalEvaluationError(f"Invalid pipeline outcomes export: {directory}")
+            rows = list(outcomes)
+        failures = load_failures(directory / "failed_samples.csv", expected_split=split)
+        reconcile_pipeline(rows, run["records"], failures, split)
+        if pipeline_summary(rows, load_species()) != summary.get("pipeline"):
+            raise FinalEvaluationError(f"Pipeline outcomes and reported metrics disagree: {directory}")
+    elif metadata.get("detector") is not None or any(
+            r["probs"] is None or r["confidence"] != r["probs"][r["pred"]] for r in run["records"]):
+        raise FinalEvaluationError(f"Invalid formal full-probability classifier export: {directory}")
+    return protocol
 
 
 def _meta(run, *keys):
@@ -604,29 +938,36 @@ def _meta(run, *keys):
 
 def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
                  bootstrap_resamples: int = 0, seed: int = 42) -> dict:
-    """Side-by-side comparison. Deltas are second minus first (DMV − General).
-
-    The two splits are never pooled into one headline number.
-    """
+    """Compare independently reconciled runs. Deltas are second minus first."""
     a, b = load_run(general_dir), load_run(dmv_dir)
     if a["dir"] == b["dir"]:
         raise FinalEvaluationError("Compare two different evaluation directories")
     sa, sb = a["summary"], b["summary"]
-    if sa["split"] == sb["split"] and sa["split"] in HELD_OUT_SPLITS:
-        raise FinalEvaluationError(f"Both results are the {sa['split']} split; compare General with DMV")
-    if sa["mode"] != sb["mode"]:
-        raise FinalEvaluationError("Cannot compare classifier results with pipeline results")
+    splits = (sa["split"], sb["split"])
+    formal = bool(set(splits) & set(HELD_OUT_SPLITS))
     problems = []
-    for keys, what in ((("classifier", "checkpoint_sha256"), "checkpoint"),
-                       (("dataset", "manifest_sha256"), "manifest")):
-        va, vb = _meta(a, *keys), _meta(b, *keys)
-        if va and vb and va != vb:
-            problems.append(f"{what} SHA-256 differs")
+    if formal:
+        if splits != HELD_OUT_SPLITS:
+            raise FinalEvaluationError("Formal comparison requires General test first and DMV test second")
+        protocols = _formal_protocol(a), _formal_protocol(b)
+        diff = [key for key in sorted(protocols[0]) if protocols[0][key] != protocols[1][key]]
+        if diff:
+            raise FinalEvaluationError(f"Incompatible formal evaluation protocols: {', '.join(diff)}")
+        # Formal intervals use the matching frozen reporting settings.
+        bootstrap_resamples = protocols[0]["bootstrap"]["resamples"]
+        seed = protocols[0]["bootstrap"]["seed"]
+    else:
+        if sa["mode"] != sb["mode"]:
+            raise FinalEvaluationError("Cannot compare classifier results with pipeline results")
+        pa, pb = (run["metadata"].get("evaluation_protocol") for run in (a, b))
+        if pa != pb:
+            problems.append("Evaluation provenance or scientific settings differ")
     if problems and not allow_different_models:
-        raise FinalEvaluationError("Results come from different models or data: " + "; ".join(problems))
-
-    metric_names = ["top1_accuracy", "top3_accuracy", "accuracy_over_attempted", "macro_f1",
-                    "weighted_f1", "macro_precision", "macro_recall", "cross_entropy"]
+        raise FinalEvaluationError("Development results have different protocols. "
+                                   "Use --allow-different-models for an experimental comparison.")
+    metric_names = ["conditional_top1_accuracy", "conditional_top3_accuracy", "conditional_macro_f1",
+                    "all_attempt_top1_recognition_accuracy", "all_attempt_top3_recognition_accuracy",
+                    "all_attempt_macro_f1", "weighted_f1", "macro_precision", "macro_recall", "cross_entropy"]
     overall = []
     for name in metric_names:
         va, vb = sa["metrics"].get(name), sb["metrics"].get(name)
@@ -651,28 +992,27 @@ def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
         row["low_support"] = min(row["support_first"], row["support_second"]) < LOW_SUPPORT
         per_class.append(row)
 
-    def pair_key(r):
-        return (r["true_species"], r["predicted_species"])
+    species = load_species()
 
-    ca = {pair_key(r): r for r in sa["top_confusions"]}
-    cb = {pair_key(r): r for r in sb["top_confusions"]}
+    def top_pairs(run):
+        return {(r["true_class_id"], r["pred_class_id"])
+                for r in confusion_pairs(run["confusion"], species)}
+
+    ca, cb = top_pairs(a), top_pairs(b)
+    ma, mb = a["confusion"], b["confusion"]
     confusions = []
-    for key in sorted(set(ca) | set(cb), key=lambda k: (-(cb.get(k, {}).get("count", 0)
-                                                          + ca.get(k, {}).get("count", 0)), k)):
+    for i, j in sorted(ca | cb, key=lambda k: (-(ma[k[0]][k[1]] + mb[k[0]][k[1]]), k)):
+        key = i, j
         confusions.append({
-            "true_species": key[0], "predicted_species": key[1],
-            "count_first": ca.get(key, {}).get("count", 0),
-            "share_first": ca.get(key, {}).get("share_of_true_class"),
-            "count_second": cb.get(key, {}).get("count", 0),
-            "share_second": cb.get(key, {}).get("share_of_true_class"),
+            "true_species": species[i], "predicted_species": species[j],
+            "count_first": ma[i][j], "share_first": ma[i][j] / sum(ma[i]) if sum(ma[i]) else None,
+            "count_second": mb[i][j], "share_second": mb[i][j] / sum(mb[i]) if sum(mb[i]) else None,
             "in_top_list": "both" if key in ca and key in cb else
                            ("first only" if key in ca else "second only"),
         })
 
-    difference_ci = None
-    if bootstrap_resamples and a["predictions"] and b["predictions"]:
-        difference_ci = bootstrap_difference(a["predictions"], b["predictions"],
-                                             bootstrap_resamples, seed)
+    difference_ci = (bootstrap_difference(a["records"], b["records"], bootstrap_resamples, seed)
+                     if bootstrap_resamples else None)
     label_a, label_b = sa["split_label"], sb["split_label"]
     if label_a == label_b:  # e.g. two development fixtures: add the run IDs
         label_a = f"{label_a} ({_meta(a, 'run_id') or a['dir'].parent.name})"
@@ -683,7 +1023,11 @@ def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
         "difference_convention": "second minus first",
         "pooled_headline": None,
         "pooled_headline_note": "Splits are reported separately and never pooled.",
-        "development_fixture": not (sa["held_out"] and sb["held_out"]),
+        "development_fixture": not formal,
+        "comparison_type": ("formal_general_vs_dmv" if formal else
+                            "experimental_cross_protocol" if problems else "development_only"),
+        "per_class_denominator": "all_attempted_images",
+        "confusion_denominator": "successfully_predicted_images",
         "warnings": problems,
         "overall": overall,
         "difference_bootstrap_95ci": difference_ci,
@@ -694,12 +1038,12 @@ def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
     return as_jsonable(comparison)
 
 
-def bootstrap_difference(first_csv, second_csv, resamples: int, seed: int) -> dict:
+def bootstrap_difference(first_records, second_records, resamples: int, seed: int) -> dict:
     """95% percentile intervals for (second − first) accuracy and macro F1, resampling each
     split's images independently."""
     rng = random.Random(seed)
-    pa = [(r["true"], r["pred"]) for r in load_records(first_csv)]
-    pb = [(r["true"], r["pred"]) for r in load_records(second_csv)]
+    pa = [(r["true"], r["pred"]) for r in first_records]
+    pb = [(r["true"], r["pred"]) for r in second_records]
     d_acc, d_f1 = [], []
     for _ in range(resamples):
         acc_a, f1_a = macro_f1_from_pairs([pa[rng.randrange(len(pa))] for _ in pa])
@@ -708,7 +1052,8 @@ def bootstrap_difference(first_csv, second_csv, resamples: int, seed: int) -> di
         d_f1.append(f1_b - f1_a)
     d_acc.sort()
     d_f1.sort()
-    return {"resamples": resamples, "seed": seed, "level": 0.95,
+    return {"resamples": resamples, "seed": seed, "level": 0.95, "unit": "image",
+            "denominator": "conditional_successful_predictions",
             "top1_accuracy_difference": [_percentile(d_acc, 2.5), _percentile(d_acc, 97.5)],
             "macro_f1_difference": [_percentile(d_f1, 2.5), _percentile(d_f1, 97.5)]}
 
@@ -718,10 +1063,13 @@ def observations(comparison: dict) -> list[str]:
     first, second = comparison["first"]["label"], comparison["second"]["label"]
     overall = {row["metric"]: row for row in comparison["overall"]}
     notes = []
-    for name, label in (("top1_accuracy", "Top-1 accuracy"), ("macro_f1", "Macro F1")):
+    for name, label in (("conditional_top1_accuracy", "Conditional Top-1 accuracy"),
+                        ("conditional_macro_f1", "Conditional macro F1"),
+                        ("all_attempt_top1_recognition_accuracy", "All-attempt Top-1 recognition"),
+                        ("all_attempt_macro_f1", "All-attempt macro F1")):
         row = overall[name]
         if row["difference"] is not None:
-            unit = (f"{row['difference'] * 100:+.1f} percentage points" if name == "top1_accuracy"
+            unit = (f"{row['difference'] * 100:+.1f} percentage points" if "accuracy" in name
                     else f"{row['difference']:+.3f}")
             notes.append(f"{label}: {first} {row['first']:.4f}, {second} {row['second']:.4f} "
                          f"({unit}).")
@@ -729,7 +1077,7 @@ def observations(comparison: dict) -> list[str]:
     if ci:
         lo, hi = ci["top1_accuracy_difference"]
         crosses = lo <= 0 <= hi
-        notes.append(f"Bootstrap 95% interval for the accuracy difference: [{lo * 100:+.1f}, "
+        notes.append(f"Bootstrap 95% interval for the conditional Top-1 difference: [{lo * 100:+.1f}, "
                      f"{hi * 100:+.1f}] points; it {'includes' if crosses else 'excludes'} zero.")
     reliable = [r for r in comparison["per_class"] if not r["low_support"]]
     drops = sorted(reliable, key=lambda r: r["f1_difference"])[:3]
@@ -748,7 +1096,7 @@ def observations(comparison: dict) -> list[str]:
                      "their differences are unreliable.")
     new_pairs = [c for c in comparison["confusions"] if c["in_top_list"] == "second only"][:3]
     if new_pairs:
-        notes.append(f"Confusions frequent only in {second}: " + ", ".join(
+        notes.append(f"Confusions appearing in the Top-15 only for {second}: " + ", ".join(
             f"{c['true_species']} → {c['predicted_species']} ({c['count_second']})"
             for c in new_pairs) + ".")
     return notes
@@ -789,7 +1137,9 @@ def format_comparison_markdown(comparison: dict) -> str:
     first, second = comparison["first"]["label"], comparison["second"]["label"]
     lines = [f"# {first} vs {second}", ""]
     if comparison["development_fixture"]:
-        lines += ["> Development comparison (not both held-out splits). Not a final result.", ""]
+        label = ("Experimental cross-model or cross-protocol comparison" if comparison["warnings"]
+                 else "Development-only comparison")
+        lines += [f"> {label}.", ""]
     lines += ["Differences are " + f"{second} − {first}. The splits are reported separately; "
               "no pooled headline accuracy is computed.", "",
               f"| Metric | {first} | {second} | Difference |", "|---|---:|---:|---:|"]
@@ -800,7 +1150,7 @@ def format_comparison_markdown(comparison: dict) -> str:
         lines.append(f"| {row['metric']} | {fmt(row['first'])} | {fmt(row['second'])} | {diff_text} |")
     lines += ["", "## Observations (facts for the regional-generalization discussion)", ""]
     lines += [f"- {note}" for note in comparison["observations"]]
-    lines += ["", "## Per-species F1", "",
+    lines += ["", "## All-attempt per-species F1", "",
               f"| Species | Support ({first}) | Support ({second}) | F1 ({first}) | F1 ({second}) | Δ F1 |",
               "|---|---:|---:|---:|---:|---:|"]
     for r in sorted(comparison["per_class"], key=lambda r: r["f1_difference"]):

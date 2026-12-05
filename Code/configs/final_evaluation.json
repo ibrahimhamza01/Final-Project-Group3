@@ -3,6 +3,8 @@
   "final_model_selected": false,
   "checkpoint": "outputs/baselines/efficientnet_b0_v1/best.pt",
   "checkpoint_sha256": null,
+  "mode": "classifier",
+  "frozen_protocol": null,
   "manifest": "Code/configs/dataset_manifest.csv",
   "class_mapping": "Code/configs/class_mapping.json",
   "output_root": "outputs/final_evaluation",

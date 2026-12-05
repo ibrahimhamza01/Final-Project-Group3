@@ -1,371 +1,206 @@
 # Final Held-Out Model Evaluation (Issue #21)
 
-This framework measures the final selected classifier on the untouched **general test** (2,500 images) and **DMV test** (1,250 images) splits. It produces the numbers, figures, failure analyses, and reproducibility records for the final report.
+The framework evaluates WildQuest's classifier on the frozen validation split and is ready to run the General and DMV test protocols once the team selects and freezes the final model. The shipped configuration is unfrozen. Development uses validation images, synthetic fixtures, or imported prediction records. Held-out results are reserved for reporting after model and threshold selection.
 
-It was built and tested **without reading a single held-out image**. Development uses the validation split or synthetic fixtures. Formal held-out runs are a separate, later milestone, covered by the [checklist](#formal-evaluation-checklist) below.
+## Setup
 
-> **Held-out results must never be used for tuning, retraining, model selection, or choosing a confidence threshold.** Run each held-out split once, after everything is frozen.
+Run commands from the repository root with the dependencies in `Code/requirements.txt`. Dataset-backed runs need the local checkpoint, the frozen class mapping, the manifest and its adjacent checksum record, and the requested split under `data/raw/images/`. The classifier uses the existing EfficientNet-B0 model builder and `image_transforms("val")`. See the [dataset setup](../README.md) and [prediction CSV contract](model_evaluation.md).
 
-## Components
+Legacy pipeline mode also needs a supported MegaDetector ONNX bundle and the SPARROW-Engine runtime. Set `pipeline.detector_bundle` in the config. A training `history.csv` is optional and can be passed with `--training-history` for training curves. See the [detector setup](animal_detection.md).
 
-| File | Purpose |
-|---|---|
-| `Code/scripts/evaluate_final_model.py` | CLI: evaluate one split (classifier or full CV pipeline), or re-score an existing `predictions.csv` |
-| `Code/scripts/compare_final_evaluations.py` | CLI: General vs DMV side-by-side comparison |
-| `Code/src/wildquest/evaluation/final_runner.py` | Config, held-out protection, manifest loading, inference, prediction export, metadata |
-| `Code/src/wildquest/evaluation/final_reporting.py` | Metrics, threshold reporting, error analysis, example selection, comparison |
-| `Code/src/wildquest/evaluation/final_plots.py` | Report-ready matplotlib figures (200 dpi) |
-| `Code/configs/final_evaluation.json` | The evaluation configuration that is frozen before a formal run |
-| `Code/tests/test_final_evaluation.py` | Tests using synthetic data, mock models, and temporary files |
+## Development reproduction
 
-### Reused from earlier issues
-
-| Existing component | Used for |
-|---|---|
-| `classifier.model.build_model` | Building EfficientNet-B0 from the checkpoint |
-| `classifier.dataset.image_transforms("val")` | Preprocessing, identical to validation and to `EfficientNetClassifier` |
-| `evaluation.predictions.read_predictions` | Validating every `predictions.csv` (the #6 contract) |
-| `evaluation.metrics.evaluate_predictions` / `confusion_metrics` | Accuracy, top-3, per-class P/R/F1, macro averages, confusion matrix |
-| `evaluation.reporting` | Labeled confusion matrix CSV and PNG |
-| `inference.InferencePipeline`, `EfficientNetClassifier`, `MegaDetector` | Pipeline mode |
-
-No new metric framework or training code was added.
-
-`WildlifeDataset` still refuses test splits. Held-out images can only be loaded through `load_split_samples`, which requires a `SplitAuthorization` that only `authorize_split()` can create.
-
-## Setup and required artifacts
-
-Run all commands from the repository root with the dependencies in `Code/requirements.txt`.
-
-| Artifact | Needed for |
-|---|---|
-| Classifier checkpoint (`best.pt` from `train_classifier.py`) | Classifier and pipeline modes. Its `class_mapping` and `manifest_sha256` must match the frozen files |
-| Images under `data/raw/images/<split>/` (`get_dataset.py`) | Classifier and pipeline modes |
-| MegaDetector bundle, set in `pipeline.detector_bundle` (see `animal_detection.md`) | Pipeline mode only |
-| `history.csv` from training | Optional: training curves |
-
-The synthetic demo and `--from-predictions` mode need no model or images.
-
-## Development workflow
+The baseline commands below reflect the PR #25 verification environment. Use new run IDs or a fresh directory under `outputs/` when repeating them.
 
 ```bash
-# Synthetic demo: generated predictions, no data needed (split "synthetic")
-python Code/scripts/evaluate_final_model.py --synthetic-demo
+python Code/scripts/evaluate_final_model.py \
+  --synthetic-demo --run-id pr25-hardened-synthetic
 
-# Validation split with the current checkpoint (allowed during development)
-python Code/scripts/evaluate_final_model.py --split val --device cpu
+python Code/scripts/evaluate_final_model.py \
+  --split val --device cpu --num-workers 0 --limit 100 \
+  --output-root outputs/final_evaluation/pr25-final \
+  --run-id pr25-hardened-validation-smoke
 
-# Quick check on the first 50 validation images
-python Code/scripts/evaluate_final_model.py --split val --limit 50 --run-id dev-quick
+python Code/scripts/evaluate_final_model.py \
+  --split val --device cpu --num-workers 0 \
+  --output-root outputs/final_evaluation/pr25-final \
+  --run-id pr25-hardened-validation-full
 
-# Re-score an existing predictions CSV (e.g. from export_validation_predictions.py)
-python Code/scripts/evaluate_final_model.py --split val \
-  --from-predictions outputs/confidence_analysis/val_predictions.csv --run-id dev-rescore
-
-# Compare two development runs
-python Code/scripts/compare_final_evaluations.py \
-  --general outputs/final_evaluation/dev-a/synthetic --dmv outputs/final_evaluation/dev-b/synthetic \
-  --output-dir outputs/final_evaluation/dev-comparison
-
-# Tests
-python -m unittest Code/tests/test_final_evaluation.py -v
+python -m unittest Code.tests.test_final_evaluation -v
+python -m unittest discover -s Code/tests -v
 ```
 
-### Useful options
-
-| Option | Effect |
-|---|---|
-| `--run-id`, `--output-root` | Where results go |
-| `--checkpoint`, `--manifest`, `--class-mapping` | Override the config's inputs (not allowed for held-out runs) |
-| `--device`, `--batch-size`, `--num-workers` | Runtime settings |
-| `--review-threshold` | Report a supplied confidence threshold |
-| `--mode pipeline` | Evaluate the full detector + classifier pipeline |
-| `--training-history history.csv` | Add training curves |
-| `--no-figures` | Skip the matplotlib figures |
-
-Without `--run-id`, development runs are named `dev-<UTC timestamp>`.
-
-## Test-set protection
-
-A held-out run (`--split test` or `--split dmv_test`) is refused unless **all** of these hold:
-
-1. **Confirmation:** `--confirm-held-out <split>` is passed, repeating the split name exactly.
-2. **Model selected:** `final_model_selected` is `true` in `final_evaluation.json`.
-3. **Run ID set:** `run_id` is set in the config.
-4. **Checkpoint frozen:** `checkpoint_sha256` is recorded in the config and equals the SHA-256 of the checkpoint being evaluated.
-5. **No overrides:** none of the frozen fields is overridden on the command line. The frozen fields are `run_id`, `checkpoint`, `checkpoint_sha256`, `manifest`, `class_mapping`, `review_threshold` and `pipeline`. Runtime-only options (`--device`, `--batch-size`, `--num-workers`) are allowed and are recorded.
-6. **No subsets:** `--limit` is not used.
-
-Every run also checks:
-
-- **Manifest:** the SHA-256 must match `dataset_manifest.sha256`.
-- **Class mapping:** must equal the frozen mapping.
-- **Checkpoint:** its `class_mapping` and `manifest_sha256` must match both.
-
-**No mixing of splits:**
-- Only the requested split's manifest rows are loaded.
-- Every prediction row carries a `split` column, and reports reject rows from any other split.
-- Comparisons never pool two splits into one number.
-
-**No overwriting:**
-- Results go to `<output_root>/<run_id>/<split>/`, and the directory must not already exist.
-- Files are created in exclusive mode, so existing files are never replaced.
-- If a run crashes, its directory is kept with a `RUN_FAILED.txt` traceback and is never reused.
-
-`Code/scripts/predict_image.py` also refuses images under the held-out folders. These checks are a safeguard against accidents, not a replacement for the team's evaluation discipline.
-
-## Formal held-out commands
-
-Only after completing the checklist:
+For a development comparison, use two independently generated fixtures:
 
 ```bash
-python Code/scripts/evaluate_final_model.py --split test --confirm-held-out test \
-  --training-history outputs/<training run>/history.csv
-python Code/scripts/evaluate_final_model.py --split dmv_test --confirm-held-out dmv_test
+python - <<'PY'
+import json
+from pathlib import Path
+
+config = json.loads(Path("Code/configs/final_evaluation.json").read_text())
+config["seed"] = 43
+Path("/tmp/pr25-synthetic-replicate.json").write_text(json.dumps(config))
+PY
+
+python Code/scripts/evaluate_final_model.py \
+  --synthetic-demo --output-root outputs/final_evaluation/pr25-synthetic-verified \
+  --run-id pr25-hardened-synthetic
+
+python Code/scripts/evaluate_final_model.py \
+  --synthetic-demo --config /tmp/pr25-synthetic-replicate.json \
+  --output-root outputs/final_evaluation/pr25-synthetic-verified \
+  --run-id pr25-hardened-synthetic-replicate
+
+python Code/scripts/compare_final_evaluations.py \
+  --general outputs/final_evaluation/pr25-synthetic-verified/pr25-hardened-synthetic/synthetic \
+  --dmv outputs/final_evaluation/pr25-synthetic-verified/pr25-hardened-synthetic-replicate/synthetic \
+  --output-dir outputs/final_evaluation/pr25-synthetic-verified/pr25-hardened-synthetic-comparison
+```
+
+Re-score a final-evaluation CSV with `--from-predictions` and pass its accompanying `--failures` file if available. Every input row needs an explicit split and sample ID. The historical confidence-analysis CSV requires an explicit `split` column before it can be used here. Imported runs describe only the supplied records. Original population coverage, completeness, model identity, timing, and inference provenance are unverified. A missing supplied failure path is an error. An omitted failure file leaves the attempted denominator limited to the records supplied. Imported held-out records require the matching split confirmation and remain ineligible for formal comparison.
+
+### Generated all-failure smoke test
+
+This creates three temporary invalid input fixtures, records their input-stage errors through the classifier runner, and exercises the CLI's report and exit code. The placeholder model receives zero images.
+
+```bash
+PYTHONPATH=Code/src python - <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import torch
+
+from wildquest.evaluation.final_runner import Sample, run_classifier, write_prediction_files
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    samples = [Sample(f"fixture-{i}", "val", f"{i}.jpg", i) for i in range(3)]
+    for sample in samples:
+        (root / sample.local_path).write_bytes(b"generated invalid JPEG fixture")
+    rows, failures = run_classifier(samples, torch.nn.Identity(), torch.device("cpu"),
+                                    root=root, batch_size=2, num_workers=0, seed=42)
+    predictions, failed = write_prediction_files(root, rows, failures, "val")
+    result = subprocess.run([sys.executable, "Code/scripts/evaluate_final_model.py",
+                             "--from-predictions", str(predictions), "--failures", str(failed),
+                             "--output-root", "outputs/final_evaluation/pr25-final",
+                             "--run-id", "pr25-hardened-all-failed"], check=False)
+    assert result.returncode == 3
+PY
+```
+
+## Authorization, integrity and protocol freeze
+
+Every dataset-backed run needs an adjacent `<manifest stem>.sha256` record. It must contain one SHA-256 entry naming the manifest. Selection reads the verified bytes and validates the chosen split's IDs, class IDs, scientific names, paths, and expected image hashes. The frozen mapping must contain both directions of the same 25-species mapping. The checkpoint must contain that mapping and the verified manifest hash.
+
+Only the selected image population is opened. After authorization, every selected image must be a regular file at the precise split, class and photo path named in the manifest. The runner checks every path component without following symlinks, including at the moment of use. Regular hard-linked files are accepted when they are at the expected path and their bytes match. A preflight checks the entire selection before the first image is decoded for inference. Inference and example figures then use verified bytes from protected reads. Any preflight mismatch stops inference and appears in `integrity_report.json` with the sample ID, path and reason.
+
+Formal test execution requires these additional protections:
+
+- An explicit `--confirm-held-out <split>`, with the exact requested split, plus a configured run ID and `final_model_selected: true`.
+- A recorded checkpoint hash and a `frozen_protocol` object matching the actual run. The protocol records the evaluation mode and version, classifier architecture, checkpoint, manifest and class-mapping hashes, preprocessing, confidence policy, primary detection rule, detector identity/version/hashes/settings where applicable, device, packages, numerical precision, batch size, worker count, and random settings. Use an explicit `cpu` or `cuda:N`.
+- The complete canonical population. General has 2,500 photos and DMV has 1,250, each across all 25 classes. Expected sample IDs, paths, and per-class support come from the canonical frozen manifest. A formal run rejects `--limit`.
+- Scientific settings come from the frozen config. CLI flags such as `--mode`, `--device`, `--batch-size`, `--num-workers` and `--review-threshold` are development overrides. `--output-root`, `--no-figures` and `--training-history` control artifact location or presentation.
+
+### Formal evaluation checklist
+
+1. Select the model, mode and confidence policy on validation. Keep a stable copy of the selected checkpoint and record its SHA-256 in a separate formal config based on `Code/configs/final_evaluation.json`.
+2. Run a validation dry run with that config, including the intended detector bundle and device if applicable. Copy the dry run's `evaluation_protocol` from `evaluation_metadata.json` into the formal config as `frozen_protocol`. Set the formal `run_id` and `final_model_selected: true`. Record the config and code revision with the team.
+3. After separate authorization, use the same frozen config for each split. Each invocation verifies only its authorized selection.
+4. Confirm both runs reached `completed`, review `integrity_report.json`, `failed_samples.csv` and the selected inventory, then run the comparison. Preserve the full output directories and record the effective config hashes with the results.
+
+Future formal commands after authorization:
+
+```bash
+python Code/scripts/evaluate_final_model.py --config outputs/final-protocol.json \
+  --split test --confirm-held-out test
+python Code/scripts/evaluate_final_model.py --config outputs/final-protocol.json \
+  --split dmv_test --confirm-held-out dmv_test
 python Code/scripts/compare_final_evaluations.py \
   --general outputs/final_evaluation/<run_id>/test \
   --dmv outputs/final_evaluation/<run_id>/dmv_test
 ```
 
-For the full CV pipeline, add `--mode pipeline` with `pipeline.detector_bundle` set in the frozen config. Use a separate `run_id` so the two modes are reported separately.
+## Lifecycle and output files
 
-## Prediction export
+Results go to `<output_root>/<run_id>/<split>/` inside the Git-ignored `outputs/` tree. The CLI refuses to reuse an existing result directory. With no development run ID, it uses a UTC timestamp.
 
-### `predictions.csv`
-
-One row per successfully evaluated image, following the evaluation-framework contract (`model_evaluation.md`):
-
-| Column(s) | Contents |
+| Artifact | Purpose |
 |---|---|
-| `sample_id` | Unique per row (the iNaturalist `photo_id`) |
-| `split`, `local_path` | Where the image comes from |
-| `status` | Always `ok` in this file |
-| `true_class_id`, `pred_class_id` | Ground truth and prediction |
-| `confidence` | Probability of the predicted class |
-| `cross_entropy` | From the logits |
-| `latency_ms` | Inference time per image |
-| `photo_id`, `observer_id`, `license` | For attribution |
-| `image_width`, `image_height`, `mean_brightness` | Image-condition proxies |
-| `prob_0` … `prob_24` | Probabilities in frozen class-ID order |
+| `run_status.json` | Lifecycle state and output inventory. Completion is recorded after the reports and metadata are written |
+| `evaluation_metadata.json` | Origin, population provenance, run ID and split, Git revision and dirty flag, command, artifact identities, checkpoint training metadata, effective configuration hash, runtime and output inventory |
+| `selected_samples.csv` | All selected IDs, splits, labels, paths and available provenance. Dataset-backed runs include each expected file hash |
+| `integrity_report.json` | Dataset preflight status, model and dataset hashes, selected and verified counts, and actionable integrity errors |
+| `predictions.csv` | Successful species predictions. Standalone mode exports `prob_0` through `prob_24`, in frozen class-ID order, plus logits-based loss and available latency |
+| `failed_samples.csv` | Every unavailable species prediction, including the sample ID and true class, processing status, stage, error type, and details |
+| `summary.json`, `report.md` | Counts, provenance, metrics and their denominators |
+| `per_class.csv`, `confusion_matrix.csv` | Conditional class metrics and confusion counts |
+| `all_attempt_per_class.csv`, `all_attempt_confusion_matrix.csv` | Failure-aware metrics and counts, with an unavailable-prediction column in the matrix |
+| `pipeline_outcomes.csv` | Legacy pipeline details for every attempt, including indexed stage errors, even on partial successes |
 
-Probabilities are written with 9 significant digits, which round-trips float32 exactly.
+A run starts as `running`. The runner flushes inference outcomes as each batch or pipeline request completes. A caught interruption records `interrupted` and `RUN_INTERRUPTED.txt`. A process killed before finalization can leave a `running` marker and partial artifacts. Both states are incomplete for comparison.
 
-**Checks before writing a row:**
-- the probability vector has 25 finite values in [0, 1] that sum to 1;
-- class IDs are valid;
-- `pred_class_id` is the highest-probability class, with ties going to the lower ID;
-- sample IDs are unique and every row comes from the requested split.
+| Exit | Explanation |
+|---:|---|
+| 0 | Completed with at least one species prediction and every attempt reconciled |
+| 2 | Authorization, integrity, configuration, or execution error. A started run keeps a failed status, diagnostic record, and available artifacts |
+| 3 | The run recorded outcomes for the entire selection and produced zero species predictions |
+| 130 | Interrupted |
 
-### `failed_samples.csv`
+Exit 3 preserves a header-only predictions CSV, all unavailable records, the inventory, and a summary with zero successful predictions. Conditional metrics are unavailable. Defined all-attempt scores are zero. Confusion and confidence plots require at least one species prediction. If every pipeline request validly returns no qualifying detection, the status is `completed_without_predictions` with zero infrastructure errors. With infrastructure failures and zero predictions, the status is `failed` and `RUN_FAILED.txt` records the reason. Neither status qualifies for formal comparison.
 
-Every image that could not be evaluated: unreadable files, a failed forward pass, or invalid output. Each row has `error_stage`, `error_type` and `error_message`. **Failed samples are never dropped silently.**
+## Metrics and figures
 
-## Metrics and denominators
-
-| Count | Meaning |
+| Metric | Denominator |
 |---|---|
-| **Attempted** | Images in the split |
-| **Evaluated** | Successfully predicted images |
-| **Failed** | Attempted − evaluated |
+| Conditional Top-1 and Top-3 | Successful predictions. Top-3 requires full probabilities or known ranked output |
+| All-attempt Top-1 and Top-3 recognition | Every attempted image, with unavailable predictions contributing no hits. Top-3 requires a ranked export |
+| Conditional precision and recall | Precision uses predictions of the species. Recall uses successfully predicted images whose true label is the species |
+| All-attempt precision and recall | Precision still uses predictions of the species. Recall uses all attempted images of the true species |
+| Conditional and all-attempt macro F1 | Equal weight for each of the 25 frozen species. An undefined class ratio contributes zero when a population is scored |
+| Conditional weighted F1 | Per-class F1 weighted by successfully predicted support |
+| Cross-entropy | Mean over successful predictions. Labels identify measured logits, synthetic probability-derived values, values derived from exported probabilities clamped at 1e-12, or supplied CSV values of unverified origin |
+| Confidence and optional review threshold | Confidence reports and accepted/review accuracy use predictions with confidence. The threshold report also gives accepted coverage over attempts |
 
-All metrics are calculated with the existing framework and stored in `summary.json`:
+An unavailable prediction adds one true-class support and one false negative, with no predicted species. Failure counts are available by class and stage. The compatibility fields `top1_accuracy`, `top3_accuracy` and `macro_f1` are conditional. `accuracy_over_attempted` aliases all-attempt Top-1.
 
-| Metric | Definition |
-|---|---|
-| Top-1 accuracy | correct / **evaluated** |
-| Accuracy over attempted | correct / **attempted**, where failures count as wrong. Report it whenever failures > 0 |
-| Top-3 accuracy | true class among the 3 highest probabilities / evaluated |
-| Precision (class c) | correct predictions of c / all predictions of c; 0 if c is never predicted |
-| Recall (class c) | correct predictions of c / true images of c; 0 if c has no images |
-| F1 (class c) | harmonic mean of precision and recall; 0 if both are 0 |
-| Macro F1 / precision / recall | Unweighted mean over **all 25 classes**, as in the existing framework. A class with zero support contributes 0 |
-| Weighted F1 | Per-class F1 weighted by support |
-| Cross-entropy | Mean −log p(true class), computed from logits (or from probabilities clamped at 1e-12) |
-| Bootstrap 95% CI | Percentile interval for accuracy and macro F1 from `bootstrap_resamples` image resamples (seeded) |
-| Confidence summary | Mean and median confidence for all, correct, and incorrect predictions |
-| Latency | Mean, median, p90, p95 and max ms per image |
+The 95% percentile bootstrap labels intervals as conditional or all-attempt. It resamples individual photographs. Multiple photographs from the same iNaturalist observation can be correlated, so these intervals may be too narrow. Use an observation-level analysis before interpreting these intervals as accounting for that dependence. The comparison interval resamples the two successful-prediction populations independently and labels the differences as conditional.
 
-In classifier mode, latency is the batch forward-pass time divided by the batch size: model time only, excluding image decoding. In pipeline mode it is the full per-photo time.
+Standalone classifier timing is amortized per image over each batch's device transfer and forward pass. It excludes decoding and preprocessing and does not measure a standalone service request. `standalone_request_latency_ms` is unavailable here. Legacy pipeline timing covers decoding, detection, and crop classification per attempt, with integrity hashing excluded. It includes attempts with no detection or processing errors. Synthetic timings are generated fixture values. Imported timings have unverified measurement scope.
 
-### Confidence threshold reporting (optional)
+Conditional plots include the confusion matrix, per-class scores, strongest and weakest classes, top confusions and confidence histogram. Pipeline and classifier latency histograms use the same population and measurement labels as their summaries. `--no-figures` omits PNGs. Image examples require a successful dataset-backed prediction and are selected deterministically. Correct examples cycle through classes in ID order, taking their highest-confidence predictions first. Incorrect examples prioritize confidence and distinct confusion pairs. Example CSVs preserve available photo and observer IDs, license, source photo URL, source snapshot, and observation ID. Figures include a compact attribution label. Use the source metadata to attribute any reproduced photo.
 
-If `review_threshold` is set in the config (or with `--review-threshold` during development), the report shows:
+## Legacy detector and crop classifier
 
-- predictions auto-accepted (confidence ≥ threshold) and marked uncertain, as counts and percentages;
-- coverage;
-- accuracy of the accepted predictions, and of the uncertain ones;
-- overall accuracy before filtering;
-- high-confidence incorrect predictions.
+In development, `--mode pipeline` runs MegaDetector followed by the legacy crop classifier. Choose pipeline mode in the config for any formal execution. A primary detection is selected from crops that were successfully classified. The ordering is highest detector confidence, then largest crop box area, then earliest detector output. If a higher-confidence crop fails, the next eligible crop can be selected. Ground truth is used only to score the chosen prediction.
 
-The threshold is **only reported, never chosen** here. It must come from the validation-based analysis in #14 (`confidence_analysis.md` recommends 0.90). Without a threshold, all primary metrics are still produced.
+`primary_detection_index` is the zero-based position in the detection list returned to the pipeline, when that position is available. `primary_classified_index` is the position among successful crop predictions. Pipeline exports include the actual three class IDs and their corresponding probabilities. The legacy classifier on this branch supplies only Top-3 probabilities.
 
-## Error analysis
+Pipeline coverage counts images with one or more qualifying animal detections over all attempts. Classification success coverage counts images with a species prediction over all attempts. Conditional classification accuracy uses successfully classified images. End-to-end recognition uses every attempt. The outcomes distinguish correct predictions, wrong predictions, no detection, input errors, detector errors, and crop/classifier errors. These are image-level measures. Object-level recall and detector mAP require box annotations.
 
-| Output | Contents |
-|---|---|
-| `per_class.csv` | Support, P/R/F1, false positives and false negatives, the species each class is most often mistaken for, the most common source of its false positives, and mean confidence |
-| `summary.json` → `strongest_classes`, `weakest_classes` | Top and bottom 5 species by F1 (ties broken by support, then class ID) |
-| `top_confusions.csv` | The 15 most frequent true → predicted pairs, with each pair's share of the true class |
-| `mistakes.csv`, `high_confidence_errors.csv` | Every error, most confident first; the second file keeps errors with confidence ≥ `high_confidence` (default 0.90) |
-| `condition_analysis.csv` | Accuracy by image short-side resolution, brightness (a mean-luminance proxy), and confidence bin. These are proxies computed from the image, not annotated conditions |
-| `examples_correct.csv`, `examples_incorrect.csv` | Deterministic examples with photo attribution (rules below) |
+**WildQuest V2 integration:** The selected adaptive backend will require a separate evaluation mode or extension once its branches are merged and its inference policy is frozen. The pipeline described here measures the legacy detector and crop classifier.
 
-**How examples are chosen:**
-- **Correct:** each class's most confident correct image, taking classes in ID order.
-- **Incorrect:** the most confident errors, at most one per (true, predicted) pair until every pair is used.
-- Ties are broken by `sample_id`. Nothing is random or hand-picked.
+## General versus DMV comparison
 
-When images are available, the matching `.png` contact sheets show each image's true and predicted species and an attribution line: iNaturalist photo ID, observer ID and license. CC-BY images need this attribution wherever they are reproduced.
+A formal comparison requires the completed General result first and the completed DMV result second. The tool checks the lifecycle state, required outputs and metadata, image-integrity reports, canonical inventory, and reconciled sample outcomes. It requires matching mode, model architecture and checkpoint hash, frozen manifest and mapping hashes, preprocessing, confidence policy, runtime, and detector artifacts/settings where applicable. The frozen protocol also controls formal comparison bootstrap settings.
 
-## Figures (200 dpi PNG, split named in every title)
+Development comparisons of synthetic and validation-derived results are labeled in the CLI and reports. `--allow-different-models` permits an explicitly experimental cross-model or cross-protocol comparison in development. Formal comparison keeps the same compatibility requirements.
 
-| Figure | Created when |
-|---|---|
-| `confusion_matrix.png` | Always: labeled, row-normalized shading, made by the existing #6 renderer |
-| `per_class_metrics.png` | Always: precision, recall and F1 per species, sorted by F1 |
-| `strongest_weakest.png` | Always: top and bottom 5 species by F1 |
-| `top_confusions.png` | Always: the most common misclassification pairs |
-| `confidence_histogram.png` | Confidence is available; the supplied threshold is marked if set |
-| `latency_histogram.png` | Latency was recorded |
-| `training_curves.png` | `--training-history` is given. The figure is built only from that real `history.csv` and is never invented |
-| `examples_correct.png`, `examples_incorrect.png` | The images are present |
-| `comparison_overall.png`, `comparison_per_class_f1.png` | Comparison output |
+The comparison reports each split separately. Deltas are DMV minus General for formal runs and second minus first for development. Per-species scores and supports use all attempts. The confusion table selects pairs that appear in either Top-15 and looks up their actual counts in both full matrices. It records which Top-15 lists contain each pair. The DMV split has less support per species than General.
 
-## General vs DMV comparison
+## PR #25 verification
 
-`compare_final_evaluations.py` reads two result directories and writes `<run_id>/comparison/`:
+| Run | Attempted | Predicted | Correct | Conditional Top-1 / Top-3 | All-attempt Top-1 / Top-3 | Conditional / all-attempt macro F1 |
+|---|---:|---:|---:|---:|---:|---:|
+| Synthetic, seed 42 | 500 | 498 | 401 | 80.52% / 98.19% | 80.20% / 97.80% | 0.8040 / 0.8024 |
+| Synthetic, seed 43 | 500 | 498 | 405 | 81.33% / 98.59% | 81.00% / 98.20% | 0.8125 / 0.8109 |
+| Validation CPU smoke | 100 | 100 | 89 | 89.00% / 98.00% | 89.00% / 98.00% | 0.0377 / 0.0377 |
+| Full validation CPU | 2,500 | 2,500 | 2,050 | 82.00% / 92.84% | 82.00% / 92.84% | 0.8205 / 0.8205 |
+| Generated all-input-failure smoke | 3 | 0 | 0 | unavailable | 0.00% / 0.00% | unavailable / 0.0000 |
 
-| Output | Contents |
-|---|---|
-| `comparison_overall.csv` | Accuracy, top-3, macro, weighted and attempted-based metrics, cross-entropy, and image counts side by side, with differences (DMV − General) |
-| `comparison_per_class.csv` | Support, precision, recall and F1 per species in both splits. Species with fewer than 20 images in a split are flagged as unreliable |
-| `comparison_confusions.csv` | Confusion pairs in each split's top-15 list, and whether a pair appears in both lists or in only one |
-| `comparison_summary.json` | All of the above, plus a bootstrap 95% interval for the accuracy and macro-F1 **differences**. Each split is resampled independently |
-| `comparison.md` | Readable tables and factual observations to start the regional-generalization discussion: largest per-species changes, new confusion pairs, whether the interval includes zero |
+The 100-image smoke selection contains one species because the manifest is ordered by class. It checks execution and integrity. Full validation verified all 2,500 selected image hashes, covered all 25 species with 100 photos each, and reconciled every prediction. The confidence-analysis guide reports a historical baseline of 82.00%. The local historical prediction export scores 81.96% (2,049 correct) on the same labeled IDs. Two Top-1 labels changed, yielding one additional correct prediction and one different misidentification. The largest absolute class-probability difference is about 0.01025. The current run used CPU without autocast, the shared validation transform, and batches of 64. The historical CSV lacks the runtime provenance needed to isolate the cause of the numerical differences. The checkpoint's stored training-time validation accuracy is 82.04%.
 
-**What the comparison refuses:**
-- comparing a split with itself;
-- comparing results from different checkpoints or manifests (unless `--allow-different-models` is passed);
-- mixing classifier and pipeline results.
+CUDA was unavailable in this environment. The reproduced CPU commands use zero loader workers because the sandbox blocked PyTorch worker sockets. The two synthetic runs compared successfully as development fixtures, with separate scores. The all-failure CLI returned 3 and preserved the inventory, errors and failed state. Formal authorization and comparison were tested with fixtures. Held-out images were never accessed during development.
 
-It never computes a pooled General+DMV headline. If the report needs one, compute it separately and justify it. The DMV split has 50 images per species instead of 100, so its per-species numbers are noisier.
-
-## Optional: full CV pipeline mode
-
-`--mode pipeline` runs `InferencePipeline` (MegaDetector + crop classifier) on each photo. This measures the application's pipeline, which is separate from the standalone classifier.
-
-**Primary detection.** Each image has one image-level label, so one detection is chosen per photo: the highest detector confidence, then the larger box, then the earlier detection. Ground truth is never used to pick a detection.
-
-**Outcomes per image** (in `pipeline_outcomes.csv`):
-
-| Outcome | Meaning |
-|---|---|
-| `recognized` | The primary detection's species is correct |
-| `misidentified` | The primary detection's species is wrong |
-| `no_detection` | The detector found no animal |
-| `input_error` | The image could not be read |
-| `detector_error` | The detector failed |
-| `crop_or_classifier_error` | Animals were detected but none was classified |
-
-**Metrics** (every attempted image is the denominator):
-- detection coverage;
-- end-to-end recognition accuracy;
-- end-to-end top-3 accuracy;
-- classification accuracy given a detection;
-- multi-animal images;
-- per-species end-to-end recall;
-- latency.
-
-`predictions.csv` and the standard per-class metrics cover only classified images, and are labeled as such.
-
-Without box annotations, per-object accuracy and detector mAP are **not** calculated. The team must finalize the detector threshold and the pipeline protocol before any held-out access. Pipeline mode does not depend on the separate CV-validation issue (#20).
-
-## Output structure
-
-```
-outputs/final_evaluation/<run_id>/
-  test/       predictions.csv  failed_samples.csv  summary.json  report.md  per_class.csv
-              confusion_matrix.csv/.png  top_confusions.csv/.png  mistakes.csv
-              high_confidence_errors.csv  condition_analysis.csv  examples_*.csv/.png
-              per_class_metrics.png  strongest_weakest.png  confidence_histogram.png
-              latency_histogram.png  [training_curves.png]  [pipeline_outcomes.csv]
-              evaluation_metadata.json
-  dmv_test/   (same files)
-  comparison/ comparison.md  comparison_*.csv  comparison_summary.json  comparison_*.png
-```
-
-`outputs/` is ignored by Git. Commit only compact, team-approved figures or tables for the report, never predictions or images.
-
-## Reproducibility metadata
-
-Each run writes `evaluation_metadata.json`. It records:
-
-- **Code:** Git commit, branch and dirty flag; the exact command.
-- **Run:** evaluation date (UTC), run ID, split, held-out confirmation, mode.
-- **Model:** classifier architecture, checkpoint path and SHA-256, the checkpoint's training metadata (epoch, stage, validation accuracy/loss, training config, pretrained weights).
-- **Data:** manifest path and SHA-256, the full class mapping and its hash, sample counts.
-- **Settings:**
-  - the preprocessing transform, printed exactly;
-  - batch size, workers and seed;
-  - confidence threshold and high-confidence cutoff;
-  - detector bundle hashes and settings (pipeline mode);
-  - the full evaluation config.
-- **Environment:** Python, platform, package versions, CPU/GPU device.
-
-Failures are counted in `counts` and listed in `failed_samples.csv`. Inference is deterministic in `eval()` mode, and the seed fixes the bootstrap and any library randomness.
-
-## Error handling
-
-| Situation | Behavior |
-|---|---|
-| Unreadable or corrupt image | Recorded in `failed_samples.csv` (stage `input`); the run continues |
-| Forward pass fails or returns invalid logits | The whole batch is recorded as failed (stage `classifier`) |
-| Invalid probability vector | Recorded as failed (stage `validation`) |
-| Every image fails | The run stops with an error; nothing is reported as a result |
-| Config, compatibility or protection error | Exit code 2 with a message, before any image is read |
-| Crash mid-run | `RUN_FAILED.txt` with the traceback; the directory is never reused |
-
-## Using the results in the final report
-
-1. Report general and DMV results **separately**. For each, give attempted/evaluated/failed counts, accuracy with its bootstrap CI, macro F1, weighted F1, and top-3.
-2. State the denominators. If any image failed, also give accuracy over attempted.
-3. Use the labeled confusion matrix, per-species chart, strongest/weakest chart, and top-confusions chart. Name the split in every caption.
-4. Discuss regional generalization from `comparison.md`. Consider whether the difference's interval includes zero, which species change most, and which confusions appear only in DMV. Note that DMV has 50 images per species.
-5. If a threshold policy was adopted, report its coverage and accepted accuracy as supplied, not tuned.
-6. Keep standalone classifier and full-pipeline results in separate tables.
-7. Attribute any reproduced photo using the attribution column.
-8. Cite the `run_id`, commit, and checkpoint SHA-256 from `evaluation_metadata.json`.
-
-## Formal evaluation checklist
-
-**Model freeze**
-- [ ] The final model is chosen using validation results only.
-- [ ] `checkpoint` points to it. Compute its hash with `shasum -a 256 <best.pt>` and record it in `checkpoint_sha256`.
-- [ ] The checkpoint is copied somewhere safe and will not be retrained or overwritten.
-
-**Configuration freeze**
-- [ ] In `final_evaluation.json`, set `run_id` (e.g. `final-2026-12`) and `final_model_selected: true`.
-- [ ] Set `review_threshold` from the #14 validation analysis, or `null`.
-- [ ] Set the pipeline settings, if pipeline mode is part of the report.
-- [ ] Commit the frozen config on `main`. Record the commit hash, and make sure `git status` is clean.
-
-**Dataset verification**
-- [ ] `python Code/scripts/get_dataset.py --verify-only` passes.
-- [ ] The manifest hash matches `dataset_manifest.sha256`.
-- [ ] A validation dry run with the frozen config succeeds:
-  `python Code/scripts/evaluate_final_model.py --split val --run-id <run_id>-valcheck`
-
-**Execution**
-- [ ] Run `--split test --confirm-held-out test` once.
-- [ ] Run `--split dmv_test --confirm-held-out dmv_test` once.
-- [ ] Run the comparison.
-- [ ] Check `failed_samples.csv`. If anything failed, report it; do not rerun just to get different numbers.
-
-**Result preservation**
-- [ ] Archive `outputs/final_evaluation/<run_id>/` (read-only copy or team storage) together with its `evaluation_metadata.json`.
-- [ ] Do not delete or rerun. Any rerun needs a new `run_id` and a written reason.
-
-**Publication**
-- [ ] Tables and figures come straight from the generated files, with the split named in every caption.
-- [ ] Photo attributions are included for every reproduced image.
-- [ ] No tuning, retraining, or threshold change followed from these results; say so in the report.
+The focused suite passed 63 tests, and the full regression suite passed 247. Both suites had zero failures, errors, and skips.
