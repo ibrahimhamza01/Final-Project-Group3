@@ -30,7 +30,8 @@ def seed_everything(seed):
         torch.cuda.manual_seed_all(seed)
 
 
-def run_epoch(model, loader, device, loss_fn, optimizer=None, scaler=None):
+def run_epoch(model, loader, device, loss_fn, optimizer=None, scaler=None, *,
+              validate_batches=False, amp=True, channels_last=False):
     """Returns sample-weighted (loss, accuracy). optimizer=None means validation."""
     is_train = optimizer is not None
     model.train(is_train)
@@ -41,14 +42,22 @@ def run_epoch(model, loader, device, loss_fn, optimizer=None, scaler=None):
     total_correct = torch.zeros((), device=device, dtype=torch.long)
     total = 0
     for images, labels in loader:
-        images = images.to(device, non_blocking=True)
+        if validate_batches and (images.ndim != 4 or images.shape[1:] != (3, 224, 224)
+                                 or not images.is_floating_point() or not torch.isfinite(images).all()
+                                 or labels.shape != (len(images),) or labels.dtype != torch.long
+                                 or not ((0 <= labels) & (labels < 25)).all()):
+            raise ValueError("Invalid classifier training images or labels")
+        images = images.to(device, non_blocking=True,
+                           memory_format=torch.channels_last if channels_last else torch.preserve_format)
         labels = labels.to(device, non_blocking=True)
         if is_train:
             optimizer.zero_grad(set_to_none=True)
         with torch.set_grad_enabled(is_train):
-            with torch.autocast(device_type=device.type, enabled=device.type == "cuda"):
+            with torch.autocast(device_type=device.type, enabled=amp and device.type == "cuda"):
                 logits = model(images)
                 loss = loss_fn(logits, labels)
+            if validate_batches and not torch.isfinite(loss):
+                raise ValueError("Nonfinite classifier loss")
             if is_train:
                 scaler.scale(loss).backward()
                 scaler.step(optimizer)
