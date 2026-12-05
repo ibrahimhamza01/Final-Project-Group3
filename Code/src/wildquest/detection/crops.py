@@ -60,6 +60,32 @@ def is_valid_pixel_box(box: object, size: tuple[int, int]) -> bool:
             and _clip_box(box, size) == box)
 
 
+def box_area_ratio(box: PixelBox, size: tuple[int, int]) -> float:
+    """Return the fraction of image pixels covered by a half-open pixel box."""
+    image_area = size[0] * size[1]
+    if image_area <= 0:
+        return 0.0
+    left, top, right, bottom = box
+    width = max(0, right - left)
+    height = max(0, bottom - top)
+    return (width * height) / image_area
+
+
+def box_iou(box_a: PixelBox, box_b: PixelBox) -> float:
+    """Return Intersection-over-Union for two half-open XYXY pixel boxes."""
+    inter_left = max(box_a[0], box_b[0])
+    inter_top = max(box_a[1], box_b[1])
+    inter_right = min(box_a[2], box_b[2])
+    inter_bottom = min(box_a[3], box_b[3])
+    if inter_left >= inter_right or inter_top >= inter_bottom:
+        return 0.0
+    inter_area = (inter_right - inter_left) * (inter_bottom - inter_top)
+    area_a = max(0, box_a[2] - box_a[0]) * max(0, box_a[3] - box_a[1])
+    area_b = max(0, box_b[2] - box_b[0]) * max(0, box_b[3] - box_b[1])
+    union = area_a + area_b - inter_area
+    return inter_area / union if union > 0 else 0.0
+
+
 def _validate_padding(padding: float) -> float:
     if isinstance(padding, bool) or not isinstance(padding, (int, float)) or not isfinite(padding) or padding < 0:
         raise ValueError("padding must be a finite non-negative number")

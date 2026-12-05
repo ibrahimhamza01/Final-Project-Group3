@@ -360,6 +360,34 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(fallback_result.predictions[0].detection, Detection("animal", 0.0, (0, 0, 10, 8)))
         self.assertEqual(self.classifier.predict.call_args.args[0].size, (10, 8))
 
+    def test_pipeline_filters_tiny_boxes_deduplicates_nms_and_falls_back_on_low_confidence(self):
+        image = Image.new("RGB", (100, 100))
+        pipeline = InferencePipeline(self.detector, self.classifier)
+
+        # Tiny fragment box (< 0.5% of 100x100 = 50px) is filtered out -> falls back to full image.
+        tiny = Detection("animal", 0.9, (10, 10, 15, 15))  # 25px = 0.25%
+        self.detector.detect.return_value = [tiny]
+        tiny_result = pipeline.predict(image)
+        self.assertEqual(tiny_result.status, "ok")
+        self.assertEqual(len(tiny_result.predictions), 1)
+        self.assertEqual(tiny_result.predictions[0].detection, Detection("animal", 0.0, (0, 0, 100, 100)))
+
+        # Overlapping boxes with IoU >= 0.50 keep only the higher-confidence box.
+        lower_conf = Detection("animal", 0.70, (10, 10, 50, 50))
+        higher_conf = Detection("animal", 0.92, (12, 12, 52, 52))
+        self.detector.detect.return_value = [lower_conf, higher_conf]
+        nms_result = pipeline.predict(image)
+        self.assertEqual([item.detection for item in nms_result.predictions], [higher_conf])
+
+        # Valid-sized box below fallback_min_confidence (0.25) triggers full-image fallback.
+        weak = Detection("animal", 0.21, (10, 10, 50, 50))
+        self.detector.detect.return_value = [weak]
+        weak_result = pipeline.predict(image)
+        self.assertEqual(
+            [item.detection for item in weak_result.predictions],
+            [Detection("animal", 0.0, (0, 0, 100, 100))],
+        )
+
     def test_path_and_pil_inputs_use_the_same_exif_oriented_rgb_pixels(self):
         original = Image.new("L", (3, 2))
         original.putpixel((0, 0), 220)

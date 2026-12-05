@@ -105,6 +105,14 @@ class CropTests(unittest.TestCase):
             self.assertEqual(loaded.size, (4, 4))
             self.assertEqual(loaded.mode, "RGB")
 
+    def test_box_area_ratio_and_iou(self):
+        from wildquest.detection import box_area_ratio, box_iou
+
+        self.assertAlmostEqual(box_area_ratio((0, 0, 5, 4), (10, 10)), 0.2)
+        self.assertEqual(box_area_ratio((0, 0, 5, 4), (0, 10)), 0.0)
+        self.assertAlmostEqual(box_iou((0, 0, 4, 4), (2, 2, 6, 6)), 4.0 / 28.0)
+        self.assertEqual(box_iou((0, 0, 2, 2), (2, 2, 4, 4)), 0.0)
+
 
 class DetectionTests(unittest.TestCase):
     def setUp(self):

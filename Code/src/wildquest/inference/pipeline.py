@@ -7,12 +7,15 @@ from typing import Literal, Protocol
 
 from PIL import Image
 
-from wildquest.detection import Detection, crop_animal, prepare_image
+from wildquest.detection import Detection, box_area_ratio, box_iou, crop_animal, prepare_image
 from wildquest.detection.crops import ImageSource, is_valid_pixel_box
 
 from .classifier import ClassificationResult
 
 DEFAULT_CROP_PADDING = 0.15
+DEFAULT_MIN_BOX_AREA_RATIO = 0.005
+DEFAULT_NMS_IOU_THRESHOLD = 0.50
+DEFAULT_FALLBACK_MIN_CONFIDENCE = 0.25
 
 InferenceStatus = Literal["ok", "no_detection", "partial", "error"]
 InferenceStage = Literal["input", "detector", "crop", "classifier"]
@@ -90,14 +93,31 @@ class InferencePipeline:
         *,
         crop_padding: float = DEFAULT_CROP_PADDING,
         fallback_to_full_image: bool = True,
+        min_box_area_ratio: float = DEFAULT_MIN_BOX_AREA_RATIO,
+        nms_iou_threshold: float | None = DEFAULT_NMS_IOU_THRESHOLD,
+        fallback_min_confidence: float = DEFAULT_FALLBACK_MIN_CONFIDENCE,
     ):
         if (isinstance(crop_padding, bool) or not isinstance(crop_padding, (int, float))
                 or not isfinite(crop_padding) or crop_padding < 0):
             raise ValueError("crop_padding must be a finite non-negative number")
+        if (isinstance(min_box_area_ratio, bool) or not isinstance(min_box_area_ratio, (int, float))
+                or not isfinite(min_box_area_ratio) or not 0.0 <= min_box_area_ratio <= 1.0):
+            raise ValueError("min_box_area_ratio must be between 0 and 1")
+        if nms_iou_threshold is not None and (
+            isinstance(nms_iou_threshold, bool) or not isinstance(nms_iou_threshold, (int, float))
+            or not isfinite(nms_iou_threshold) or not 0.0 < nms_iou_threshold <= 1.0
+        ):
+            raise ValueError("nms_iou_threshold must be None or in (0, 1]")
+        if (isinstance(fallback_min_confidence, bool) or not isinstance(fallback_min_confidence, (int, float))
+                or not isfinite(fallback_min_confidence) or not 0.0 <= fallback_min_confidence <= 1.0):
+            raise ValueError("fallback_min_confidence must be between 0 and 1")
         self._detector = detector
         self._classifier = classifier
         self._crop_padding = float(crop_padding)
         self._fallback_to_full_image = bool(fallback_to_full_image)
+        self._min_box_area_ratio = float(min_box_area_ratio)
+        self._nms_iou_threshold = float(nms_iou_threshold) if nms_iou_threshold is not None else None
+        self._fallback_min_confidence = float(fallback_min_confidence)
 
     def predict(self, image: ImageSource) -> PhotoInferenceResult:
         """Detect and classify each animal in a path or in-memory PIL photograph."""
@@ -157,9 +177,35 @@ class InferencePipeline:
                 errors.append(InferenceError("detector", "ValueError", "Invalid detection confidence", index))
                 continue
             plan.append((index, detection))
-        if not plan and not errors and self._fallback_to_full_image:
-            plan.append((0, Detection("animal", 0.0, (0, 0, source.width, source.height))))
+
+        plan = self._filter_and_deduplicate_plan(plan, source.size)
+        if not errors and self._fallback_to_full_image:
+            if not plan or max(det.confidence for _, det in plan) < self._fallback_min_confidence:
+                plan = [(0, Detection("animal", 0.0, (0, 0, source.width, source.height)))]
         return tuple(plan), tuple(errors)
+
+    def _filter_and_deduplicate_plan(
+        self,
+        plan: list[tuple[int, Detection]],
+        size: tuple[int, int],
+    ) -> list[tuple[int, Detection]]:
+        """Drop tiny fragment boxes and suppress highly overlapping duplicates."""
+        if self._min_box_area_ratio > 0.0:
+            plan = [
+                (index, detection)
+                for index, detection in plan
+                if box_area_ratio(detection.box, size) >= self._min_box_area_ratio
+            ]
+        if self._nms_iou_threshold is None or len(plan) <= 1:
+            return plan
+
+        kept: list[tuple[int, Detection]] = []
+        for index, detection in sorted(plan, key=lambda item: (-item[1].confidence, item[0])):
+            if any(box_iou(kept_det.box, detection.box) >= self._nms_iou_threshold for _, kept_det in kept):
+                continue
+            kept.append((index, detection))
+        kept.sort(key=lambda item: item[0])
+        return kept
 
     def classify_detection(
         self, source: Image.Image, detection: Detection, index: int | None = None,
@@ -168,7 +214,10 @@ class InferencePipeline:
         try:
             if not is_valid_pixel_box(detection.box, source.size):
                 raise ValueError(f"Invalid detector box for a {source.width}×{source.height} image: {detection.box!r}")
-            crop = crop_animal(source, detection.box, padding=self._crop_padding)
+            if detection.box == (0, 0, source.width, source.height):
+                crop = source
+            else:
+                crop = crop_animal(source, detection.box, padding=self._crop_padding)
             if crop is None or crop.width == 0 or crop.height == 0:
                 raise ValueError(f"Detector box did not yield a nonempty crop: {detection.box}")
         except Exception as exc:
