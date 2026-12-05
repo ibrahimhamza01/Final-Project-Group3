@@ -8,10 +8,13 @@ __pycache__/
 venv/
 env/
 
-# Secrets
+# Secrets and credentials
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+credentials*.json
 
 # Editor / OS
 .vscode/
@@ -26,7 +29,12 @@ _setup_once/
 *.zip
 Code/reports/
 
-# Model artifacts
+# Local SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Model artifacts and detector bundles
 outputs/
 runs/
 wandb/
@@ -35,3 +43,6 @@ checkpoints/
 *.pth
 *.ckpt
 *.onnx
+*.onnx.data
+sparrow-zoo-*/
+MDV6-*/
