@@ -75,6 +75,13 @@ def sha256(path):
 
 
 def validation_selection(config, count=None, seed=42):
+    return supervised_selection(config, "val", count, seed)
+
+
+def supervised_selection(config, split, count=None, seed=42):
+    if split not in {"train", "val"}:
+        raise ValueError("Only frozen training and validation splits are available")
+    split_path = VAL.parent / split
     if count is not None and (type(count) is not int or count < 1):
         raise ValueError("Samples per class must be a positive integer")
     manifest = (config / "dataset_manifest.csv").read_bytes()
@@ -102,7 +109,7 @@ def validation_selection(config, count=None, seed=42):
     classes, photos = defaultdict(list), set()
     taxonomy = {}
     for row in reader:
-        if row["split"] != "val":
+        if row["split"] != split:
             continue
         photo, extension = row["photo_id"], row["extension"]
         if row["class_id"] not in ids:
@@ -114,7 +121,7 @@ def validation_selection(config, count=None, seed=42):
         labels = row["common_name"], row["group"]
         if taxonomy.setdefault(class_id, labels) != labels:
             raise ValueError(f"Inconsistent common name or wildlife group for class {class_id}")
-        expected = VAL / f"{class_id:02d}" / f"{photo}.{extension}"
+        expected = split_path / f"{class_id:02d}" / f"{photo}.{extension}"
         if (not re.fullmatch(r"[0-9]+", photo or "") or extension not in {"jpeg", "jpg", "png"}
                 or row["local_path"] != expected.as_posix()):
             raise ValueError(f"Unsafe or unexpected validation image path: {row['local_path']}")
@@ -152,8 +159,15 @@ def validation_selection(config, count=None, seed=42):
 
 def verified_image_bytes(root, row):
     """Open an exact validation entry without following aliases, then hash its bytes."""
+    return supervised_image_bytes(root, row, "val")
+
+
+def supervised_image_bytes(root, row, split):
+    """Open a manifest-selected train/val source using no-follow descriptors."""
+    if split not in {"train", "val"} or row.get("split", split) != split:
+        raise ValueError("Invalid supervised image split")
     path = Path(row["local_path"])
-    if path.is_absolute() or ".." in path.parts or path.parent.parent != VAL:
+    if path.is_absolute() or ".." in path.parts or path.parent.parent != VAL.parent / split:
         raise ValueError(f"Unsafe validation path: {path}")
     # Traverse from a trusted repo root. O_NOFOLLOW protects every component,
     # including if a path is replaced between selection and reading.
@@ -207,6 +221,7 @@ def primary_crop(source, detections, padding):
             "crop_box": padded_box(box, source.size, padding) if valid else None,
             "valid": valid, "selected": False,
             "crop_error": None if valid else "Invalid half-open oriented pixel box",
+            **({"prompt": detection.prompt} if hasattr(detection, "prompt") else {}),
         })
     ranked = sorted((item for item in details if item["valid"]),
                     key=lambda item: (-item["confidence"], item["box"], item["index"]))

@@ -2,6 +2,10 @@
 
 The framework evaluates WildQuest's classifier on the frozen validation split and is ready to run the General and DMV test protocols once the team selects and freezes the final model. The shipped configuration is unfrozen. Development uses validation images, synthetic fixtures, or imported prediction records. Held-out results are reserved for reporting after model and threshold selection.
 
+The current formal modes are the legacy standalone classifier and crop
+pipeline. V2 validation is available separately on the development split.
+[Requirements for formal V2 support](cv_pipeline_improvement.md#subsequent-v2-final-evaluation)
+
 ## Setup
 
 Run commands from the repository root with the dependencies in `Code/requirements.txt`. Dataset-backed runs need the local checkpoint, the frozen class mapping, the manifest and its adjacent checksum record, and the requested split under `data/raw/images/`. The classifier uses the existing EfficientNet-B0 model builder and `image_transforms("val")`. See the [dataset setup](../README.md) and [prediction CSV contract](model_evaluation.md).

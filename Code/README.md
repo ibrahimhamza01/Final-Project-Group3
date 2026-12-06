@@ -76,6 +76,25 @@ Compare full-image EfficientNet-B0 recognition with MegaDetector crops on the fr
 
 See the [CV pipeline validation guide](docs/cv_pipeline_validation.md) for GPU and CPU commands, the experiment protocol, and measured results.
 
+## V2 inference backend
+
+Streamlit real mode uses the legacy MegaDetector and EfficientNet crop pipeline.
+V2 is available separately through `AdaptivePipeline` and the CLI below. The
+identification config runs the C1 checkpoint without initializing a detector.
+The adaptive config uses the original EfficientNet and MegaDetector V6 for
+localized and whole-image suggestions. All V2 suggestions require verification
+before they are eligible for XP.
+
+```bash
+python Code/scripts/predict_image_v2.py --config Code/configs/identification_v2.json --image path/to/photo.jpg
+python Code/scripts/predict_image_v2.py --config Code/configs/inference_v2.json --image path/to/photo.jpg
+```
+
+The selected configs default to CUDA. Use `--device cpu` with the CPU runtime
+and the same local artifacts. C2 and Grounding DINO are experimental alternatives.
+Streamlit integration and formal V2 evaluation are pending. See the
+[V2 backend and experiment guide](docs/cv_pipeline_improvement.md).
+
 ## Standalone Model Evaluation
 
 Evaluate saved classifier predictions with Python and Pillow. This workflow runs offline with a prediction CSV and the frozen class mapping.

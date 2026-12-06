@@ -29,6 +29,33 @@ def image_transforms(split):
     raise ValueError("Training may only read the 'train' or 'val' split")
 
 
+LEGACY_PREPROCESSING = "imagenet_center_crop"
+LETTERBOX_PREPROCESSING = "imagenet_letterbox"
+
+
+def letterbox(image):
+    """Bicubic resize to fit 224 square, with neutral ImageNet-mean RGB padding."""
+    width, height = image.size
+    scale = 224 / max(width, height)
+    shape = (max(1, round(width * scale)), max(1, round(height * scale)))
+    resized = image.resize(shape, resample=Image.Resampling.BICUBIC)
+    canvas = Image.new("RGB", (224, 224), tuple(round(v * 255) for v in IMAGENET_MEAN))
+    canvas.paste(resized, ((224 - shape[0]) // 2, (224 - shape[1]) // 2))
+    return canvas
+
+
+def configured_transform(split, preprocessing):
+    if preprocessing == LEGACY_PREPROCESSING:
+        return image_transforms(split)
+    if preprocessing != LETTERBOX_PREPROCESSING or split not in ALLOWED_SPLITS:
+        raise ValueError(f"Unsupported preprocessing {preprocessing!r} for {split}")
+    operations = [letterbox]
+    if split == "train":
+        operations.append(transforms.RandomHorizontalFlip())
+    operations.extend([transforms.ToTensor(), transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD)])
+    return transforms.Compose(operations)
+
+
 class WildlifeDataset(Dataset):
     """Read exact class IDs and local image paths from the frozen manifest."""
 

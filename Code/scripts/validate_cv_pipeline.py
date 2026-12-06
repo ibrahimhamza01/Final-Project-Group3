@@ -83,6 +83,7 @@ def initialize(args, checkpoint, bundle, thresholds, metadata):
     import torch
     import torchvision
     from PIL import __version__ as pillow
+    from wildquest.classifier.dataset import LEGACY_PREPROCESSING
     from wildquest.inference.classifier import EfficientNetClassifier
 
     torch.set_num_threads(args.torch_threads)
@@ -112,6 +113,8 @@ def initialize(args, checkpoint, bundle, thresholds, metadata):
 
     start = perf_counter()
     classifier = EfficientNetClassifier(checkpoint, device=args.classifier_device)
+    if classifier.preprocessing != LEGACY_PREPROCESSING:
+        raise ValueError("The current CV validation protocol requires ImageNet center-crop preprocessing")
     sync()
     metadata["classifier"] = {"device": args.classifier_device, "init_ms": (perf_counter() - start) * 1000,
                               "training_metadata": classifier.training_metadata}

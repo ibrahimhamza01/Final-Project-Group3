@@ -64,3 +64,17 @@ Repository checks use the Git index and visible untracked files. They test actua
 Credential detection checks common filenames and selected signatures in text files up to 1 MiB. The report identifies paths and rule names. Binary formats, encoded secrets, Git history, and formats outside those signatures require separate review.
 
 CI runs the complete suite with synthetic fixtures, mock providers, generated temporary images, and temporary databases. Setup installs packages before tests. The checks and suite themselves require no credentials, downloaded datasets, checkpoint files, or external inference services.
+
+The selected V2 backend uses the same pinned dependencies. Real standalone
+identification requires the local C1 checkpoint. Real adaptive localization
+requires the original checkpoint and the unpacked MegaDetector V6 bundle.
+The live validation runner also needs the frozen validation images and the
+historical CV validation outputs. [Selected V2 artifacts and provenance](cv_pipeline_improvement.md#artifact-integrity)
+
+### Optional detector experiment
+
+Grounding DINO Tiny uses `transformers==5.14.1` and its compatible
+Hugging Face Hub and safetensors dependencies in an isolated environment.
+Provisioning the pinned snapshot uses the Hub. After provisioning, the
+experimental adapter loads local files only. C2 is an experimental EfficientNet
+checkpoint and uses the existing base packages. [Experimental reproduction](cv_pipeline_improvement.md#reproduce)

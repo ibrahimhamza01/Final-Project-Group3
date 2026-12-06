@@ -42,6 +42,15 @@ class Detection:
     box: PixelBox
 
 
+def check_detector_device(engine, expected):
+    actual = engine.active_device()
+    if actual != expected:
+        raise RuntimeError(
+            f"Requested detector device {expected}, but SPARROW-Engine reports {actual}. "
+            "Use the detector wheel matching the requested device."
+        )
+
+
 def _sparrow_predictions(image: Image.Image, threshold: float):
     import sparrow_engine
 
@@ -66,10 +75,12 @@ class MegaDetector:
     directory. SPARROW-Engine initializes and loads the model on demand.
     """
 
-    def __init__(self, confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD):
+    def __init__(self, confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD, *,
+                 expected_device: str | None = None):
         if not 0.0 <= confidence_threshold <= 1.0:
             raise ValueError("confidence_threshold must be between 0 and 1")
         self.confidence_threshold = confidence_threshold
+        self.expected_device = expected_device
 
     def detect(self, image: ImageSource) -> list[Detection]:
         """Return every valid animal detection at or above the confidence threshold."""
@@ -79,6 +90,10 @@ class MegaDetector:
         """Return accepted detections with their original backend list indices."""
         source = prepare_image(image)
         predictions = _sparrow_predictions(source, self.confidence_threshold)
+        if self.expected_device is not None:
+            import sparrow_engine
+
+            check_detector_device(sparrow_engine, self.expected_device)
         detections = []
         for index, prediction in enumerate(predictions):
             if prediction.label != "animal":
