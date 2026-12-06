@@ -24,6 +24,13 @@ from wildquest.inference.classifier import EfficientNetClassifier
 from wildquest.inference.pipeline import InferenceError
 
 
+SELECTED_POLICY = AdaptivePolicy(
+    padding=0.15, alpha=0.50, minimum_margin=0.15,
+    temperature_by_source={"full_image": 1.50, "crop": 1.60},
+    confidence_by_source={"full_image": 0.70, "crop": 0.65, "fusion": 0.50},
+)
+
+
 class InferenceTrace:
     """Capture inputs to policy decisions while calling the actual detector and classifier."""
 
@@ -57,12 +64,6 @@ class InferenceTrace:
 
 
 def metadata(config_path, config, rows, manifest_sha):
-    if (config["mode"], config["checkpoint"], config["detector"]["kind"],
-        config["detector"]["bundle"], config["detector"]["threshold"],
-        config["policy"].get("alpha"), config["policy"].get("padding")) != (
-            "adaptive", BASELINE, "megadetector", MEGA, 0.20, 0.50, 0.15
-    ):
-        raise ValueError("Live comparison requires the selected baseline checkpoint and adaptive policy")
     device = _device(config["device"])
     if not device.startswith("cuda:"):
         raise ValueError("Use the selected CUDA inference configuration")
@@ -72,8 +73,11 @@ def metadata(config_path, config, rows, manifest_sha):
     code_paths = [ROOT / "Code/src/wildquest" / f for f in (
         "inference/adaptive.py", "inference/classifier.py", "inference/pipeline.py",
         "detection/megadetector.py", "detection/crops.py", "classifier/dataset.py",
-        "classifier/model.py", "evaluation/pipeline_validation.py",
+        "classifier/model.py", "evaluation/pipeline_validation.py", "evaluation/live_v2.py",
     )]
+    code_paths.extend(ROOT / "Code/scripts" / name for name in (
+        "evaluate_live_v2.py", "predict_image_v2.py", "predict_image.py",
+    ))
     return {
         "config": config, "manifest_sha256": manifest_sha,
         "mapping_sha256": sha256(ROOT / "Code/configs/class_mapping.json"),
@@ -114,9 +118,14 @@ def run(config_path, output, *, resume=False, report_only=False):
 
 
 def _run_locked(config_path, output, *, resume, report_only):
+    config = load_config(config_path)
+    policy = AdaptivePolicy(**config["policy"])
+    if (config["mode"] != "adaptive" or config["checkpoint"] != BASELINE
+            or config["detector"] != {"kind": "megadetector", "bundle": MEGA, "threshold": 0.20}
+            or policy != SELECTED_POLICY):
+        raise ValueError("Live comparison requires the selected baseline checkpoint and adaptive policy")
     rows, species, manifest_sha = validation_selection(ROOT / "Code/configs")
     ids = [row["photo_id"] for row in rows]
-    config = load_config(config_path)
     attempts_path = output / "live_responses.jsonl"
     metadata_path = output / "run_metadata.json"
     if report_only:
@@ -143,7 +152,7 @@ def _run_locked(config_path, output, *, resume, report_only):
             if classifier.species != species:
                 raise ValueError("Classifier mapping differs from the frozen validation mapping")
             trace = InferenceTrace(make_detector(config["detector"], device), classifier)
-            backend = AdaptivePipeline(trace, species, trace, AdaptivePolicy(**config["policy"]))
+            backend = AdaptivePipeline(trace, species, trace, policy)
             with attempts_path.open("a" if resume else "x", encoding="utf-8") as stream:
                 for row in rows[len(attempts):]:
                     trace.reset()

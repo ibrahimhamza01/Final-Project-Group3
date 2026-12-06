@@ -193,6 +193,18 @@ class DetectionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unexpected image dimensions"):
             MegaDetector().detect(self.image)
 
+    def test_expected_device_is_checked_after_lazy_model_execution(self):
+        detector = MegaDetector(expected_device="cuda:0")
+        self.set_predictions(prediction((0, 0, 1, 1)))
+
+        def active_device():
+            self.backend.assert_called_once()
+            return "cpu"
+
+        with patch.object(sys.modules["sparrow_engine"], "active_device", active_device, create=True):
+            with self.assertRaisesRegex(RuntimeError, "SPARROW-Engine reports cpu"):
+                detector.detect_indexed(self.image)
+
     def test_threshold_must_be_a_probability(self):
         for threshold in (-0.1, 1.1, float("nan"), float("inf")):
             with self.subTest(threshold=threshold):

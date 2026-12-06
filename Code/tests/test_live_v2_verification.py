@@ -12,6 +12,7 @@ CODE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(CODE / "src"), str(CODE / "scripts")]
 
 import predict_image_v2
+import evaluate_live_v2
 from evaluate_improved_pipeline import benchmark_modes
 from evaluate_live_v2 import InferenceTrace, read_attempts
 from wildquest.detection import Detection
@@ -105,3 +106,53 @@ class LiveVerificationTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(json.loads(stream.getvalue())["errors"][0]["stage"], "input")
         classifier.assert_not_called()
+
+    def test_default_full_image_cli_uses_c1_without_initializing_a_detector(self):
+        stream = io.StringIO()
+        photo = Image.new("RGB", (80, 80))
+        model = Mock(species=SPECIES)
+        model.predict_probabilities.return_value = prediction(0, .99)
+        with (patch.object(predict_image_v2, "_image_path", return_value=photo),
+              patch.object(predict_image_v2, "EfficientNetClassifier", return_value=model) as classifier,
+              patch.object(predict_image_v2, "make_detector") as detector):
+            code = predict_image_v2.main(["--image", "photo.jpg", "--mode", "full_image", "--device", "cpu"],
+                                         stream=stream)
+        self.assertEqual(code, 0)
+        classifier.assert_called_once_with(predict_image_v2.ROOT / "outputs/cv_improvement/c1/best.pt", device="cpu")
+        detector.assert_not_called()
+        response = json.loads(stream.getvalue())
+        self.assertEqual((response["detector_calls"], response["classifier_calls"]), (0, 1))
+        self.assertEqual(response["whole_image"]["calibration_temperature"], 1.50)
+
+    def test_adaptive_cli_detector_setup_failure_keeps_unlocalized_pending_suggestion(self):
+        stream = io.StringIO()
+        model = Mock(species=SPECIES)
+        model.predict_probabilities.return_value = prediction(0, .99)
+        with (patch.object(predict_image_v2, "_image_path", return_value=Image.new("RGB", (80, 80))),
+              patch.object(predict_image_v2, "EfficientNetClassifier", return_value=model),
+              patch.object(predict_image_v2, "make_detector", side_effect=FileNotFoundError("Missing bundle"))):
+            code = predict_image_v2.main(["--image", "photo.jpg", "--device", "cpu"], stream=stream)
+        self.assertEqual(code, 3)
+        response = json.loads(stream.getvalue())
+        self.assertEqual((response["status"], response["localization_status"]), ("partial", "error"))
+        self.assertEqual((response["detector_calls"], response["classifier_calls"]), (0, 1))
+        self.assertEqual(response["errors"][0]["stage"], "detector")
+        self.assertEqual(response["errors"][0]["message"], "Missing bundle")
+        self.assertIsNone(response["accepted_detections"])
+        self.assertEqual(response["localized"], [])
+        whole = response["whole_image"]
+        self.assertEqual(whole["source"], "full_image")
+        self.assertEqual(whole["identification_status"], "suggested")
+        self.assertEqual(whole["verification_status"], "pending_review")
+        self.assertIs(whole["automatic_xp_eligible"], False)
+        for field in ("detection_id", "detection_index", "detection", "crop_box"):
+            self.assertIsNone(whole[field])
+
+    def test_live_validation_refuses_changed_calibration_before_reading_inventory(self):
+        config = predict_image_v2.load_config(predict_image_v2.DEFAULT_CONFIG)
+        config["policy"]["temperature_by_source"]["full_image"] = 1.6
+        with (patch.object(evaluate_live_v2, "load_config", return_value=config),
+              patch.object(evaluate_live_v2, "validation_selection") as selection,
+              self.assertRaisesRegex(ValueError, "selected baseline checkpoint and adaptive policy")):
+            evaluate_live_v2._run_locked(Path("config.json"), Path("output"), resume=False, report_only=False)
+        selection.assert_not_called()

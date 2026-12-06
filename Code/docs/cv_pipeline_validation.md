@@ -2,6 +2,9 @@
 
 [Issue #20](https://github.com/ibrahimhamza01/WildQuest/issues/20) asks whether MegaDetector cropping improves species recognition with the frozen EfficientNet-B0 classifier. The experiment measures the effect on the same photographs, the coverage cost of requiring a detected animal, the effect of crop padding, and the cost of the detector at inference time.
 
+This workflow uses the legacy CV validation protocol. The V2 adaptive
+runner uses the historical outputs as its replay reference. [Live V2 validation](cv_pipeline_improvement.md#full-live-validation-december-3-2026)
+
 ## Dataset, integrity, and models
 
 The primary population consists of all 2,500 frozen validation photographs, 100 per species. The CLI has no split option. It verifies the manifest checksum, validates the 25-class mapping in both directions, checks every validation row's class ID, scientific name, photo ID and expected relative path, and rejects duplicate validation photo IDs. Only selected validation paths are opened. Directory and file opens reject symlinks, and each selected file's SHA-256 is compared with its frozen manifest value before the same bytes are decoded. Existing regular files with multiple hard links are supported by their exact validated path and checksum. Failed inputs are retained in the attempt inventory without substitutions. Train, test and DMV test rows are used neither for inference nor for image integrity checks.

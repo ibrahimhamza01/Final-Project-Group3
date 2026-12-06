@@ -1,5 +1,10 @@
 # WildQuest V2 computer vision
 
+Streamlit uses the legacy crop pipeline and the existing observation and XP
+workflow. V2 is available through the backend library and CLI. The V2
+validation runner uses the frozen development validation split. Formal V2
+evaluation and Streamlit integration are pending.
+
 ## Inference contract
 
 Issue #20 found that requiring a detector box reduced end-to-end Top-1 from 82.00% to 63.48%. Fifteen percent crop padding recovered 105 correct predictions. Full-image classification correctly identified 336 of the 481 photographs without an accepted detection. V2 uses the full image for identification and requires detector evidence for localized suggestions.
@@ -14,23 +19,49 @@ Localization returns the original half-open EXIF-oriented XYXY box, effective cr
 
 Keep one loaded `AdaptivePipeline` per reusable runtime. The CLI loads a fresh instance per invocation. V2 supplies `verification_status=pending_review` and `automatic_xp_eligible=false`. A whole-image fallback always remains a suggestion. Low score and small margin can flag a possible unsupported species for review. High confidence does not establish that a localized animal belongs to the 25 supported classes.
 
-## PR #23 integration guide
+## V2 runtime
 
-Use the reusable V2 pipeline with the selected config. For a CLI smoke check, use
-a user-provided photo or the existing external mixed scene.
+Use `AdaptivePipeline.predict(...).to_dict()` to consume the response contract
+described above. The selected identification config loads C1 with ImageNet center
+crop, temperature 1.50, confidence cutoff 0.65 and minimum class margin 0.15.
+The selected adaptive config uses the original EfficientNet checkpoint and
+MegaDetector V6 at detector confidence 0.20. It preserves the detector box,
+uses 15% crop padding, fuses one animal's full and crop vectors equally, and
+classifies each animal's crop independently when there are multiple animals.
+The adaptive full-image and crop temperatures are 1.50 and 1.60. Fusion has
+no temperature adjustment. Its full-image, crop and fusion cutoffs are 0.70,
+0.65 and 0.50, with minimum class margin 0.15 and a 16-pixel minimum crop side
+for localized evidence.
+
+For a CLI smoke check, use a user-provided photograph or the existing mixed scene.
 
 ```bash
 source ~/dl-venv/bin/activate
 photo=outputs/cv_improvement/negatives/mixed.jpg
 python Code/scripts/predict_image_v2.py --config Code/configs/identification_v2.json --image "$photo"
-python Code/scripts/predict_image_v2.py --config Code/configs/inference_v2.json --mode adaptive --image "$photo"
+python Code/scripts/predict_image_v2.py --config Code/configs/inference_v2.json --image "$photo"
 ```
 
-- Render `whole_image` as an identification-only suggestion. It has no box, even when localization fails or returns zero boxes. Never submit it automatically to `ObservationService.record`.
-- Consume `localized[]` by `detection_id` and `detection_index`. Use `detection.box` for the source outline and `crop_box` for the classifier view. Both use EXIF-oriented pixels. If adapting to the current normalized UI contract, divide the X coordinates by oriented width and the Y coordinates by oriented height. Carry the original V2 record alongside the display adapter so review reasons and stages survive.
-- Use `identification_status`, `review_reasons`, `classification.primary`, the class margin, and the detector evidence to decide what needs human review. An `ok` response can contain abstained entries. A `partial` response can still contain correctly associated localized evidence. Show those entries and associate errors by detector index or show request-level errors separately. A detector failure is distinct from zero detections.
-- Keep unverified evidence in the app's review flow. The current `ObservationService.record` applies its configured confidence rule immediately. It does not consume V2 scope or review flags, so passing an unverified suggestion directly can create an XP award. Once a localized observation is independently confirmed, map its class and calibrated confidence plus trusted user, time, location and image metadata to the existing observation event. Use the existing observation service for verification, review and rewards. Preserve the confidence rather than using it as a status override.
-- Persist the response or the exact observation payload and an app-generated `request_id` for submission retries. Reuse both on retry. A fresh inference can change detector order, boxes, scores or counts, so a response-local detector index alone cannot identify the same animal across runs. Reconcile against the persisted submission or ask for confirmation before creating another observation.
+`--mode full_image` without a config also selects C1. An explicit config
+chooses the checkpoint and policy for that invocation. For CPU, pass
+`--device cpu` in the environment with the CPU detector pair. The adaptive
+CLI can return a partial result with only whole-image evidence if detector
+initialization or localization fails. Exit code 3 signals a partial result
+with usable evidence. Exit code 1 signals an error.
+
+### Subsequent Streamlit integration
+
+- Add an explicit V2 provider and route for identification and adaptive localization. Reuse the loaded models for each configured runtime. Keep existing sessions on their recorded backend and model provenance, including checkpoint and detector identities and their effective settings.
+- Render `whole_image` as photo-level evidence. Create animal cards only from entries in `localized` with a valid original detector box. Use `detection.box` for the source outline and `crop_box` for the classifier view. Both use EXIF-oriented pixels. Normalize by the oriented width and height at the UI boundary. Keep source, detector index, calibration metadata, probabilities, abstention and errors with the evidence. Handle `not_requested`, zero detections and detector failure as distinct localization outcomes.
+- Keep every V2 suggestion in a review-only flow until independently confirmed, including high-confidence localized suggestions. `ObservationService.record` uses confidence to determine immediate verification and XP and does not read V2 review flags. Gate submissions before that call. Preserve the calibrated confidence and use the existing verification and XP rules. Whole-image suggestions alone cannot create localized animals or enter the automatic observation path.
+- Persist the detection plan before classification or recording so recovery can reuse stable submission and animal IDs. Retain the full-image evidence needed to resume fusion against the same oriented upload and selected model settings. Preserve the app-generated observation request ID and exact payload across retries. A fresh inference can reorder detections. Its response-local `detection_id` and detector index are association keys within that response.
+
+### Subsequent V2 final evaluation
+
+- Add explicit V2 modes to the formal runner and version the protocol and prediction schema so existing classifier and pipeline runs retain their original meaning. The legacy CV and final evaluation protocols require the ImageNet center-crop transform they report. Compare experimental transforms through the dedicated candidate evaluation.
+- Freeze the selected checkpoint, detector bundle and label hashes, manifest and mapping hashes, EXIF preprocessing, runtime and numeric precision. Record the routing, box padding, fusion, calibration, abstention and tie handling. Verify the effective configuration through the existing held-out authorization and image-integrity gates before opening authorized images.
+- Use one label-blind image prediction per sample. The V2 validation rule chooses the sole localized suggestion when exactly one accepted box produced usable evidence and uses the whole-image suggestion otherwise. Freeze the denominator and handling of unavailable, partial and abstained results. Report raw Top-1, Top-3 and macro F1 alongside acceptance accuracy and coverage, localization coverage and runtime errors. Keep source and scope auditable. Image-level annotations support image recognition scoring, while object-level localization metrics require box annotations.
+- Validate schemas and protocol checks with synthetic fixtures and approved validation data before a separate authorized formal run. Keep General and DMV reports separate and compare only runs with matching protocols.
 
 ## Frozen validation protocol
 
@@ -331,6 +362,22 @@ source ~/dl-venv/bin/activate
 python Code/scripts/evaluate_live_v2.py --config Code/configs/inference_v2.json \
   --output outputs/cv_improvement/live-validation-repro
 ```
+
+### Backend integration reproduction, December 6, 2026
+
+The integrated adaptive backend reproduced all 2,500 original responses and
+model traces on the NVIDIA A10G, with zero runtime failures and zero policy
+audit mismatches. The new run is in
+`outputs/cv_improvement/v2-backend-integration-live-20261206`. The live
+runner verifies the complete selected policy and records code and artifact
+hashes for resumption.
+
+The separate detector-free C1 run is in
+`outputs/cv_improvement/v2-backend-integration-c1-20261206`. It classified
+the same 2,500 photos with zero detector calls and zero runtime failures.
+Single-photo inference reached 82.64% Top-1, 93.20% Top-3, and 0.8270 macro F1.
+The earlier batch-32 run had one additional correct Top-3 prediction.
+All 100 overlapping responses matched the earlier single-photo C1 benchmark.
 
 ## Selected backend runtime and external checks
 

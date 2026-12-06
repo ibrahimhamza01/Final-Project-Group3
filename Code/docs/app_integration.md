@@ -2,6 +2,10 @@
 
 This document explains how the Streamlit app connects to the inference pipeline (#11) and the observation and gamification service (#12), the design choices behind it, and the results of end-to-end testing. For installing and running the app, see [app_setup.md](app_setup.md).
 
+Real mode uses the legacy MegaDetector and EfficientNet crop pipeline. The
+planned adapter for the opt-in V2 backend has separate evidence, review and
+persistent session requirements. [V2 Streamlit integration requirements](cv_pipeline_improvement.md#subsequent-streamlit-integration)
+
 ## Architecture
 
 ```

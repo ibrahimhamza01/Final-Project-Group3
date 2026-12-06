@@ -454,6 +454,14 @@ class CompatibilityTests(TempDirTestCase):
             with self.subTest(message=message), self.assertRaisesRegex(FinalEvaluationError, message):
                 check_checkpoint_metadata(broken, MAPPING, SHA)
 
+    def test_current_protocol_rejects_incompatible_checkpoint_preprocessing(self):
+        from wildquest.classifier.dataset import LEGACY_PREPROCESSING, LETTERBOX_PREPROCESSING
+
+        checkpoint = {"model_state_dict": {}, "class_mapping": MAPPING, "manifest_sha256": SHA}
+        check_checkpoint_metadata({**checkpoint, "preprocessing": LEGACY_PREPROCESSING}, MAPPING, SHA)
+        with self.assertRaisesRegex(FinalEvaluationError, "requires ImageNet center-crop preprocessing"):
+            check_checkpoint_metadata({**checkpoint, "preprocessing": LETTERBOX_PREPROCESSING}, MAPPING, SHA)
+
     def test_config_validation(self):
         self.assertEqual(FinalEvaluationConfig.load(CODE / "configs/final_evaluation.json").batch_size, 64)
         for bad in ({"batch_size": 0}, {"review_threshold": 1.5}, {"device": "tpu"},

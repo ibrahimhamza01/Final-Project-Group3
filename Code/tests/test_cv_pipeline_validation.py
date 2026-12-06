@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -231,6 +232,19 @@ class InferenceTests(ValidationFixture):
             image = Image.new("RGB", (8, 12))
             self.assertEqual(detector.detect_indexed(image), [(1, Detection("animal", 0.9, (0, 0, 8, 12)))])
             self.assertEqual(detector.detect(image), [Detection("animal", 0.9, (0, 0, 8, 12))])
+
+
+class PreprocessingTests(unittest.TestCase):
+    def test_legacy_validation_rejects_transform_that_differs_from_report_metadata(self):
+        from wildquest.classifier.dataset import LETTERBOX_PREPROCESSING
+
+        args = SimpleNamespace(torch_threads=2, classifier_device="cpu")
+        classifier = SimpleNamespace(preprocessing=LETTERBOX_PREPROCESSING)
+        with (patch("torch.set_num_threads"),
+              patch.object(cli, "command_output", return_value=None),
+              patch("wildquest.inference.classifier.EfficientNetClassifier", return_value=classifier),
+              self.assertRaisesRegex(ValueError, "requires ImageNet center-crop preprocessing")):
+            cli.initialize(args, Path("letterbox.pt"), None, [], {})
 
 
 class ReportTests(ValidationFixture):

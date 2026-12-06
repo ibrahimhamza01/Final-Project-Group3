@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "Code/src"))
 
 from wildquest.detection.megadetector import (  # noqa: E402
     DEFAULT_CONFIDENCE_THRESHOLD, MODEL_ID, MegaDetector, read_model_bundle,
+    check_detector_device as _check_detector_device,
 )
 
 DEFAULT_CHECKPOINT = Path("outputs/baselines/efficientnet_b0_v1/best.pt")
@@ -64,15 +65,6 @@ def _image_path(path):
     if not resolved.is_file():
         raise FileNotFoundError(f"Photograph file not found or not a regular file: {path}")
     return resolved
-
-
-def _check_detector_device(engine, expected):
-    actual = engine.active_device()
-    if actual != expected:
-        raise RuntimeError(
-            f"Requested detector device {expected}, but SPARROW-Engine reports {actual}. "
-            "Use the detector wheel matching the requested device."
-        )
 
 
 def _predict(args):

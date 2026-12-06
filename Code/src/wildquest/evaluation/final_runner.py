@@ -544,6 +544,11 @@ def check_checkpoint_metadata(checkpoint: dict, mapping: dict, manifest_sha256: 
         raise FinalEvaluationError("Checkpoint class mapping differs from the frozen class mapping")
     if checkpoint["manifest_sha256"] != manifest_sha256:
         raise FinalEvaluationError("Checkpoint manifest hash differs from the frozen manifest")
+    if "preprocessing" in checkpoint:
+        from wildquest.classifier.dataset import LEGACY_PREPROCESSING
+
+        if checkpoint["preprocessing"] != LEGACY_PREPROCESSING:
+            raise FinalEvaluationError("The current final evaluation protocol requires ImageNet center-crop preprocessing")
     keys = ("epoch", "stage", "last_unfrozen_blocks", "val_accuracy", "val_loss",
             "pretrained_weights", "config")
     return {key: checkpoint.get(key) for key in keys}
