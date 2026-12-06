@@ -293,6 +293,24 @@ class TestIdentificationSessions(unittest.TestCase):
         self.assertEqual(retry["recorded_count"], 2)
         self.summary(2, 2, 200)
 
+    def test_empty_detector_result_creates_no_detection_observation_or_xp(self):
+        detector = FakeDetector(slots=())
+        classifier = FakeClassifier()
+
+        entry = self.process(fake_provider(detector, classifier))
+
+        self.assertEqual(detector.calls, 1)
+        self.assertFalse(classifier.calls)
+        self.assertEqual(entry["result"].status, "no_animal")
+        self.assertFalse(entry["result"].animals)
+        session, planned = self.snapshot(entry)
+        self.assertEqual(session["state"], "complete")
+        self.assertFalse(planned)
+        self.assertEqual(entry["recorded_count"], 0)
+        self.assertEqual(entry["outcomes"], [])
+        self.assertFalse(self.observations.history())
+        self.summary(0, 0, 0)
+
     def test_detector_failure_can_retry_and_completed_empty_plan_does_not(self):
         detector = FakeDetector(slots=(), failure=RuntimeError("offline"))
         classifier = FakeClassifier()

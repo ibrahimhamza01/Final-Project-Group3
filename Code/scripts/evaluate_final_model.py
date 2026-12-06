@@ -363,5 +363,3 @@ def main(argv=None):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, _interrupt)
     sys.exit(main())
-
-

@@ -17,20 +17,20 @@ import sys
 from pathlib import Path
 from typing import Any
 
-MIN_PYTHON = (3, 10)
+MIN_PYTHON = (3, 11)
+PROFILES = ("development", "cpu-ci", "gpu")
+DETECTOR_PACKAGES = ("sparrow-engine", "onnxruntime")
 
 MANDATORY_PACKAGES: tuple[tuple[str, str], ...] = (
     ("torch", "torch"),
     ("torchvision", "torchvision"),
     ("PIL", "Pillow"),
+    ("numpy", "numpy"),
     ("pandas", "pandas"),
     ("matplotlib", "matplotlib"),
     ("sparrow_engine", "sparrow-engine"),
     ("onnxruntime", "onnxruntime"),
-)
-
-OPTIONAL_PACKAGES: tuple[tuple[str, str], ...] = (
-    ("streamlit", "streamlit"),
+    ("streamlit.testing.v1", "streamlit"),
 )
 
 DEFAULT_CHECKPOINT_CANDIDATES: tuple[str, ...] = (
@@ -55,9 +55,11 @@ def _get_package_status(import_name: str, dist_name: str) -> dict[str, Any]:
         }
 
     version: str | None = None
+    distribution = None
     for candidate in (dist_name, f"{dist_name}-gpu"):
         try:
             version = importlib.metadata.version(candidate)
+            distribution = candidate
             break
         except importlib.metadata.PackageNotFoundError:
             continue
@@ -69,6 +71,7 @@ def _get_package_status(import_name: str, dist_name: str) -> dict[str, Any]:
         "package": dist_name,
         "available": True,
         "version": str(version),
+        "distribution": distribution,
         "error": None,
     }
 
@@ -87,6 +90,22 @@ def _inspect_torch() -> dict[str, Any]:
             "error": f"{type(exc).__name__}: {exc}",
         }
 
+    compiled_cuda = torch.version.cuda
+    vision_cuda = None
+    binary_error = None
+    try:
+        import torchvision
+
+        # CPU wheels omit this attribute entirely.
+        vision_cuda = getattr(torchvision.version, "cuda", None)
+        if vision_cuda in (-1, None):
+            vision_cuda = None
+        else:
+            vision_cuda = f"{vision_cuda // 1000}.{vision_cuda % 1000 // 10}"
+        boxes = torch.tensor([[0., 0., 1., 1.]], device="cpu")
+        torchvision.ops.nms(boxes, torch.tensor([1.], device="cpu"), 0.5)
+    except Exception as exc:
+        binary_error = type(exc).__name__
     cuda_available = bool(torch.cuda.is_available())
     devices: list[str] = []
     device_count = 0
@@ -101,6 +120,9 @@ def _inspect_torch() -> dict[str, Any]:
         "available": True,
         "version": str(getattr(torch, "__version__", "unknown")),
         "cuda_available": cuda_available,
+        "compiled_cuda": compiled_cuda,
+        "torchvision_cuda": vision_cuda,
+        "binary_error": binary_error,
         "device_count": device_count,
         "devices": devices,
         "error": None,
@@ -143,13 +165,59 @@ def _resolve_path(repo_root: Path, raw_path: str | Path) -> Path:
     return path if path.is_absolute() else (repo_root / path)
 
 
+def _pins(repo_root: Path) -> dict[str, str]:
+    pins = {}
+    for path in ("Code/requirements.txt", "app/requirements.txt"):
+        try:
+            lines = (repo_root / path).read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            raise ValueError(f"Could not read dependency pins from {path}.") from exc
+        for line in lines:
+            name, separator, version = line.partition("==")
+            if separator:
+                if name in pins and pins[name] != version:
+                    raise ValueError(f"Conflicting pins for {name} in the core and app requirements.")
+                pins[name] = version
+    return pins
+
+
+def _installed(name):
+    try:
+        importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def _compatibility_errors(profile, torch, ort, detector_variants):
+    errors = []
+    build, vision = torch.get("compiled_cuda"), torch.get("torchvision_cuda")
+    if not torch["available"] or torch.get("binary_error") or build != vision:
+        errors.append("PyTorch and torchvision must import, agree on the CUDA build, and run a CPU operator.")
+    if not ort["available"] or "CPUExecutionProvider" not in ort["providers"]:
+        errors.append("ONNX Runtime must expose CPUExecutionProvider.")
+    variants = set(detector_variants.values())
+    if len(variants) != 1 or not variants <= {"cpu", "gpu"}:
+        errors.append("Install one matching CPU or GPU SPARROW-Engine / ONNX Runtime pair.")
+    if profile == "cpu-ci" and (build or any(v != "cpu" for v in detector_variants.values())):
+        errors.append("CPU CI requires CPU PyTorch, torchvision, SPARROW-Engine and ONNX Runtime.")
+    if profile == "gpu" and (not build or not torch["cuda_available"] or
+                             not torch["device_count"] or "CUDAExecutionProvider" not in ort["providers"]
+                             or any(v != "gpu" for v in detector_variants.values())):
+        errors.append("GPU runtime requires a visible CUDA device, CUDA PyTorch and the GPU detector pair.")
+    return errors
+
+
 def collect_environment_report(
     repo_root: Path,
     checkpoint_path: str | None = None,
     model_bundle_path: str | None = None,
     data_dir_path: str | None = None,
+    profile: str = "development",
 ) -> dict[str, Any]:
     """Collect environment, dependency, config, and optional artifact status."""
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown environment profile: {profile}")
     repo_root = repo_root.resolve()
     py_ver = sys.version_info
     python_ok = (py_ver.major, py_ver.minor) >= MIN_PYTHON
@@ -157,9 +225,12 @@ def collect_environment_report(
     mandatory_pkgs = [
         _get_package_status(imp, dist) for imp, dist in MANDATORY_PACKAGES
     ]
-    optional_pkgs = [
-        _get_package_status(imp, dist) for imp, dist in OPTIONAL_PACKAGES
-    ]
+    torch, ort = _inspect_torch(), _inspect_onnxruntime()
+    detector_variants = {}
+    for name in DETECTOR_PACKAGES:
+        cpu, gpu = _installed(name), _installed(name + "-gpu")
+        detector_variants[name] = ("conflict" if cpu and gpu else "cpu" if cpu else
+                                   "gpu" if gpu else "missing")
 
     configs_dir = repo_root / "Code" / "configs"
     manifest_csv = configs_dir / "dataset_manifest.csv"
@@ -210,8 +281,22 @@ def collect_environment_report(
         errors.append(
             "Missing mandatory Python packages: "
             + ", ".join(missing_mandatory)
-            + ". Install CPU dependencies with: python -m pip install -r Code/requirements.txt"
+            + ". See Code/docs/reproducibility.md for the selected profile."
         )
+    try:
+        pins = _pins(repo_root)
+    except ValueError as exc:
+        errors.append(str(exc))
+    else:
+        for pkg in mandatory_pkgs:
+            name = pkg["package"]
+            expected = pins.get(name)
+            version = pkg["version"]
+            if expected is None:
+                errors.append(f"Missing dependency pin for {name}.")
+            elif pkg["available"] and (not version or version.split("+", 1)[0] != expected):
+                errors.append(f"{name} version {version} differs from required {expected}.")
+    errors.extend(_compatibility_errors(profile, torch, ort, detector_variants))
     if missing_configs:
         errors.append(
             "Missing required repository config files: " + ", ".join(missing_configs)
@@ -219,6 +304,8 @@ def collect_environment_report(
 
     return {
         "ok": len(errors) == 0,
+        "profile": profile,
+        "detector_variants": detector_variants,
         "python": {
             "version": f"{py_ver.major}.{py_ver.minor}.{py_ver.micro}",
             "executable": sys.executable,
@@ -232,9 +319,8 @@ def collect_environment_report(
             "outputs_dir": str(repo_root / "outputs"),
         },
         "mandatory_packages": mandatory_pkgs,
-        "optional_packages": optional_pkgs,
-        "torch": _inspect_torch(),
-        "onnxruntime": _inspect_onnxruntime(),
+        "torch": torch,
+        "onnxruntime": ort,
         "configs": required_files,
         "optional_artifacts": {
             "classifier_checkpoint": {
@@ -270,16 +356,14 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append(f"  - {pkg['package']}: {status}")
 
     lines.append("")
-    lines.append("Optional packages:")
-    for pkg in report["optional_packages"]:
-        status = f"OK ({pkg['version']})" if pkg["available"] else "not installed"
-        lines.append(f"  - {pkg['package']}: {status}")
+    lines.append(f"Profile: {report['profile']} ({report['detector_variants']})")
 
     t = report["torch"]
     ort = report["onnxruntime"]
     lines.append("")
     lines.append(
         f"PyTorch: available={t['available']}, cuda_available={t['cuda_available']}, "
+        f"build_cuda={t.get('compiled_cuda')}, torchvision_cuda={t.get('torchvision_cuda')}, "
         f"devices={t['devices']}"
     )
     lines.append(
@@ -346,6 +430,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print the report as JSON.",
     )
+    parser.add_argument("--profile", choices=PROFILES, default="development")
     args = parser.parse_args(argv)
 
     report = collect_environment_report(
@@ -353,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
         checkpoint_path=args.checkpoint,
         model_bundle_path=args.model_bundle,
         data_dir_path=args.data_dir,
+        profile=args.profile,
     )
     if args.json:
         print(json.dumps(report, indent=2))
