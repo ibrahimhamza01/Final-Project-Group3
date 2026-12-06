@@ -14,7 +14,6 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
-from sklearn.metrics import classification_report, confusion_matrix, f1_score
 from torch.utils.data import DataLoader
 
 _EXPERIMENT_DIR = Path(__file__).resolve().parent
@@ -68,6 +67,44 @@ def fit_temperature(dev_logits: torch.Tensor, dev_labels: torch.Tensor) -> float
     return best_temp
 
 
+def _confusion_matrix_np(labels: np.ndarray, preds: np.ndarray, num_classes: int) -> np.ndarray:
+    cm = np.zeros((num_classes, num_classes), dtype=np.int64)
+    np.add.at(cm, (labels, preds), 1)
+    return cm
+
+
+def _classification_metrics(
+    labels: np.ndarray,
+    preds: np.ndarray,
+    species: list[str],
+) -> tuple[float, float, dict[str, dict[str, float]]]:
+    num_classes = len(species)
+    cm = _confusion_matrix_np(labels, preds, num_classes)
+    tp = np.diag(cm).astype(np.float64)
+    fp = cm.sum(axis=0).astype(np.float64) - tp
+    fn = cm.sum(axis=1).astype(np.float64) - tp
+    support = cm.sum(axis=1).astype(np.float64)
+
+    precision = np.divide(tp, tp + fp, out=np.zeros_like(tp), where=(tp + fp) > 0)
+    recall = np.divide(tp, tp + fn, out=np.zeros_like(tp), where=(tp + fn) > 0)
+    denom = precision + recall
+    f1 = np.divide(2.0 * precision * recall, denom, out=np.zeros_like(tp), where=denom > 0)
+
+    macro_f1 = float(f1.mean()) if num_classes > 0 else 0.0
+    total_support = float(support.sum())
+    weighted_f1 = float((f1 * support).sum() / total_support) if total_support > 0 else 0.0
+    per_class = {
+        name: {
+            "precision": float(precision[i]),
+            "recall": float(recall[i]),
+            "f1-score": float(f1[i]),
+            "support": int(support[i]),
+        }
+        for i, name in enumerate(species)
+    }
+    return macro_f1, weighted_f1, per_class
+
+
 def summarize_split(
     logits: torch.Tensor,
     labels: np.ndarray,
@@ -82,8 +119,7 @@ def summarize_split(
 
     top1_acc = float((preds == labels).mean())
     top3_acc = float(np.any(top3 == labels[:, None], axis=1).mean())
-    macro_f1 = float(f1_score(labels, preds, average="macro", zero_division=0))
-    weighted_f1 = float(f1_score(labels, preds, average="weighted", zero_division=0))
+    macro_f1, weighted_f1, per_class = _classification_metrics(labels, preds, species)
 
     raw_ece, _ = compute_ece(raw_probs, labels)
     cal_ece, reliability = compute_ece(cal_probs, labels)
@@ -117,10 +153,6 @@ def summarize_split(
             "accepted_mistakes": mistakes,
         }
 
-    report = classification_report(
-        labels, preds, target_names=species, output_dict=True, zero_division=0
-    )
-
     return {
         "count": len(labels),
         "correct_top1": int((preds == labels).sum()),
@@ -134,7 +166,7 @@ def summarize_split(
         "reliability_bins": reliability,
         "groups": group_metrics,
         "cutoffs": cutoff_stats,
-        "per_class": {name: report[name] for name in species if name in report},
+        "per_class": per_class,
     }
 
 
@@ -257,7 +289,7 @@ def _save_plots(
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
 
-    cm = confusion_matrix(labels, preds, labels=list(range(len(species))))
+    cm = _confusion_matrix_np(labels, preds, len(species))
     fig, ax = plt.subplots(figsize=(11, 10))
     im = ax.imshow(cm, cmap="Blues")
     fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
