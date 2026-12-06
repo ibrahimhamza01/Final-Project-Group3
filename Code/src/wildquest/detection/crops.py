@@ -10,19 +10,12 @@ ImageSource = str | Path | Image.Image
 PixelBox = tuple[int, int, int, int]
 
 
-_EXIF_ORIENTATION_TAG = 274
-
-
 def prepare_image(image: ImageSource) -> Image.Image:
     """Decode a photograph as RGB pixels in its EXIF-corrected orientation."""
     if isinstance(image, Image.Image):
-        if image.mode == "RGB" and image.getexif().get(_EXIF_ORIENTATION_TAG, 1) in (1, None):
-            image.load()
-            return image
         return ImageOps.exif_transpose(image).convert("RGB")
     with Image.open(image) as source:
-        prepared = prepare_image(source)
-        return prepared.copy() if prepared is source else prepared
+        return prepare_image(source)
 
 
 def _clip_box(
@@ -60,42 +53,12 @@ def is_valid_pixel_box(box: object, size: tuple[int, int]) -> bool:
             and _clip_box(box, size) == box)
 
 
-def _validate_padding(padding: float) -> float:
-    if isinstance(padding, bool) or not isinstance(padding, (int, float)) or not isfinite(padding) or padding < 0:
-        raise ValueError("padding must be a finite non-negative number")
-    return float(padding)
-
-
-def pad_box(box: PixelBox, size: tuple[int, int], padding: float) -> PixelBox:
-    """Expand a half-open pixel box by a fraction of its width and height on each side."""
-    padding = _validate_padding(padding)
-    if padding == 0.0:
-        return box
-    left, top, right, bottom = box
-    dx, dy = (right - left) * padding, (bottom - top) * padding
-    return (
-        max(0, floor(left - dx)),
-        max(0, floor(top - dy)),
-        min(size[0], ceil(right + dx)),
-        min(size[1], ceil(bottom + dy)),
-    )
-
-
-def crop_animal(
-    image: ImageSource, box: Sequence[float], *, padding: float = 0.0
-) -> Image.Image | None:
+def crop_animal(image: ImageSource, box: Sequence[float]) -> Image.Image | None:
     """Crop an EXIF-oriented RGB image, returning None for an invalid box.
 
     The box is (left, top, right, bottom) in source pixels with exclusive
-    right and bottom edges. Optional ``padding`` expands the clipped box by
-    that fraction of its width and height on each side, clamped to the image.
-    The crop keeps the source resolution.
+    right and bottom edges. The crop keeps the source resolution.
     """
-    padding = _validate_padding(padding)
     source = prepare_image(image)
     clipped_box = _clip_box(box, source.size)
-    if clipped_box is None:
-        return None
-    if padding > 0.0:
-        clipped_box = pad_box(clipped_box, source.size, padding)
-    return source.crop(clipped_box)
+    return source.crop(clipped_box) if clipped_box is not None else None

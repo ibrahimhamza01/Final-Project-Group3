@@ -1,7 +1,6 @@
 """Run animal detection and crop classification on a single photograph."""
 
 from dataclasses import asdict, dataclass
-from math import isfinite
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -11,8 +10,6 @@ from wildquest.detection import Detection, crop_animal, prepare_image
 from wildquest.detection.crops import ImageSource, is_valid_pixel_box
 
 from .classifier import ClassificationResult
-
-DEFAULT_CROP_PADDING = 0.15
 
 InferenceStatus = Literal["ok", "no_detection", "partial", "error"]
 InferenceStage = Literal["input", "detector", "crop", "classifier"]
@@ -83,21 +80,9 @@ class PhotoInferenceResult:
 class InferencePipeline:
     """Reuse one detector and one loaded classifier across photographs."""
 
-    def __init__(
-        self,
-        detector: _Detector,
-        classifier: _Classifier,
-        *,
-        crop_padding: float = DEFAULT_CROP_PADDING,
-        fallback_to_full_image: bool = True,
-    ):
-        if (isinstance(crop_padding, bool) or not isinstance(crop_padding, (int, float))
-                or not isfinite(crop_padding) or crop_padding < 0):
-            raise ValueError("crop_padding must be a finite non-negative number")
+    def __init__(self, detector: _Detector, classifier: _Classifier):
         self._detector = detector
         self._classifier = classifier
-        self._crop_padding = float(crop_padding)
-        self._fallback_to_full_image = bool(fallback_to_full_image)
 
     def predict(self, image: ImageSource) -> PhotoInferenceResult:
         """Detect and classify each animal in a path or in-memory PIL photograph."""
@@ -157,8 +142,6 @@ class InferencePipeline:
                 errors.append(InferenceError("detector", "ValueError", "Invalid detection confidence", index))
                 continue
             plan.append((index, detection))
-        if not plan and not errors and self._fallback_to_full_image:
-            plan.append((0, Detection("animal", 0.0, (0, 0, source.width, source.height))))
         return tuple(plan), tuple(errors)
 
     def classify_detection(
@@ -168,7 +151,7 @@ class InferencePipeline:
         try:
             if not is_valid_pixel_box(detection.box, source.size):
                 raise ValueError(f"Invalid detector box for a {source.width}×{source.height} image: {detection.box!r}")
-            crop = crop_animal(source, detection.box, padding=self._crop_padding)
+            crop = crop_animal(source, detection.box)
             if crop is None or crop.width == 0 or crop.height == 0:
                 raise ValueError(f"Detector box did not yield a nonempty crop: {detection.box}")
         except Exception as exc:
