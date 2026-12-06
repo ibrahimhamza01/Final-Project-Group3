@@ -4,13 +4,14 @@ Closes #
 
 ## Summary of Changes
 
-- 
+-
 
 ## Testing Performed
 
-- [ ] `python Code/scripts/check_environment.py`
-- [ ] `python Code/scripts/check_repository.py`
+- [ ] `python Code/scripts/check_environment.py --profile cpu-ci`
+- [ ] `python Code/scripts/check_repository.py --check-python`
 - [ ] `python -m unittest discover -s Code/tests -v`
+- [ ] `git diff --check` and `git diff --cached --check`
 - Additional manual or GPU checks (if applicable):
 
 ## Reproducibility Impact
@@ -25,7 +26,7 @@ Closes #
 
 ## Known Limitations
 
-- 
+-
 
 ## Documentation Updates
 

@@ -8,11 +8,13 @@ Run all commands from the **repository root**.
 
 Development and GPU training use the course-provided `dl-venv` on AWS EC2.
 
-Use `python -m pip install -r Code/requirements.txt` in a fresh environment for CPU detection. If you plan to run the classifier or training on CUDA, install the compatible PyTorch and torchvision CUDA builds first. For CUDA detection, follow the [CUDA detector setup](docs/inference_pipeline.md#cuda-detector) to select the GPU detector packages from the same dependency setup.
+Follow the [CPU installation sequence and environment profiles](docs/reproducibility.md) for the full test stack. If you plan to run the classifier or training on CUDA, install the compatible PyTorch and torchvision CUDA builds first. For CUDA detection, follow the [CUDA detector setup](docs/inference_pipeline.md#cuda-detector) to select the GPU detector packages from the same dependency setup.
 
 The dataset downloader requires AWS CLI v2 and read access to the team's S3 bucket.
 
 ## Execution Order
+
+Training is optional for application use. For an artifact-free demo or real application startup, use the [app setup guide](docs/app_setup.md). Run the following full dataset acquisition and verification steps only with separate authorization. Both commands inspect local image bytes across all four splits. For ordinary development, use the approved train/validation files already provisioned by the team, or use synthetic fixtures.
 
 **1. Download the dataset**
 
@@ -124,6 +126,8 @@ MegaDetector locates animals and saves bounding boxes and crops. Follow the [ani
 - `scripts/get_dataset.py` — Dataset downloading, integrity verification, and repair.
 
 ## Dataset and Reproducibility
+
+Authorized team members obtain dataset access through the existing course AWS setup. The downloader defaults to the team S3 prefix declared in `scripts/get_dataset.py`; it accepts `WILDQUEST_DATASET_URI` or `--source` for an authorized mirror. The checkpoint is distributed by the team as described in the [app setup guide](docs/app_setup.md), and the model-zoo bundle is retrieved and checked using the [detector guide](docs/animal_detection.md).
 
 The dataset is frozen using `Code/configs/dataset_manifest.csv` and `class_mapping.json`. Do not change the existing split assignments or class IDs.
 

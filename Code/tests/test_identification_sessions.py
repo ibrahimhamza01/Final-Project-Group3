@@ -86,15 +86,8 @@ class FakeClassifier:
         return ClassificationResult(top[0], top)
 
 
-def fake_provider(detector, classifier, *, crop_padding=0.0, fallback_to_full_image=True):
-    return RealInferenceProvider(
-        InferencePipeline(
-            detector,
-            classifier,
-            crop_padding=crop_padding,
-            fallback_to_full_image=fallback_to_full_image,
-        )
-    )
+def fake_provider(detector, classifier):
+    return RealInferenceProvider(InferencePipeline(detector, classifier))
 
 
 class TestIdentificationSessions(unittest.TestCase):
@@ -300,10 +293,28 @@ class TestIdentificationSessions(unittest.TestCase):
         self.assertEqual(retry["recorded_count"], 2)
         self.summary(2, 2, 200)
 
+    def test_empty_detector_result_creates_no_detection_observation_or_xp(self):
+        detector = FakeDetector(slots=())
+        classifier = FakeClassifier()
+
+        entry = self.process(fake_provider(detector, classifier))
+
+        self.assertEqual(detector.calls, 1)
+        self.assertFalse(classifier.calls)
+        self.assertEqual(entry["result"].status, "no_animal")
+        self.assertFalse(entry["result"].animals)
+        session, planned = self.snapshot(entry)
+        self.assertEqual(session["state"], "complete")
+        self.assertFalse(planned)
+        self.assertEqual(entry["recorded_count"], 0)
+        self.assertEqual(entry["outcomes"], [])
+        self.assertFalse(self.observations.history())
+        self.summary(0, 0, 0)
+
     def test_detector_failure_can_retry_and_completed_empty_plan_does_not(self):
         detector = FakeDetector(slots=(), failure=RuntimeError("offline"))
         classifier = FakeClassifier()
-        infer = lambda: fake_provider(detector, classifier, fallback_to_full_image=False)
+        infer = lambda: fake_provider(detector, classifier)
         fail = self.process(infer, photo_dir=self.root / "photos")
         self.assertIn("offline", fail["result"].message)
         self.assertEqual(fail["retry_steps"], ["animal detection"])
@@ -365,7 +376,7 @@ class TestIdentificationSessions(unittest.TestCase):
             Detection("animal", .9, (8, 0, 16, 16)),
         ]
         classifier = FakeClassifier()
-        infer = lambda: fake_provider(detector, classifier, fallback_to_full_image=False)
+        infer = lambda: fake_provider(detector, classifier)
         with patch("wildquest.inference.pipeline.crop_animal", return_value=None):
             first = self.process(infer)
         self.assertEqual(first["result"].status, "error")

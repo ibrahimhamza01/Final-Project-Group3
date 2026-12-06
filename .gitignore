@@ -46,3 +46,20 @@ checkpoints/
 *.onnx.data
 sparrow-zoo-*/
 MDV6-*/
+# SQLite sidecars and local credentials
+*-wal
+*-shm
+*-journal
+secrets*.json
+service-account*.json
+service_account*.json
+client-secret*.json
+client_secret*.json
+secrets.toml
+*.p12
+*.pfx
+.aws/
+.ssh/
+/app/uploads/
+/app/photos/
+/app/demo_photos/

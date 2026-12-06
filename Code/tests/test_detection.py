@@ -66,45 +66,6 @@ class CropTests(unittest.TestCase):
             with self.subTest(box=box):
                 self.assertIsNone(crop_animal(image, box))
 
-    def test_crop_applies_padding_and_clamps_to_image(self):
-        image = Image.new("RGB", (10, 8))
-        image.putdata([(x, y, 0) for y in range(8) for x in range(10)])
-
-        padded = crop_animal(image, (2, 2, 6, 6), padding=0.25)
-
-        self.assertIsNotNone(padded)
-        self.assertEqual(padded.size, (6, 6))
-        self.assertEqual(padded.getpixel((0, 0)), (1, 1, 0))
-
-        clamped = crop_animal(image, (0, 0, 4, 4), padding=0.5)
-        self.assertIsNotNone(clamped)
-        self.assertEqual(clamped.size, (6, 6))
-        self.assertEqual(clamped.getpixel((0, 0)), (0, 0, 0))
-
-    def test_invalid_padding_is_rejected(self):
-        image = Image.new("RGB", (4, 4))
-        for bad in (-0.1, float("nan"), float("inf"), True):
-            with self.subTest(padding=bad), self.assertRaises(ValueError):
-                crop_animal(image, (0, 0, 2, 2), padding=bad)
-
-    def test_prepare_image_reuses_oriented_rgb_and_detaches_path_loads(self):
-        from wildquest.detection import prepare_image
-
-        rgb = Image.new("RGB", (4, 4))
-        self.assertIs(prepare_image(rgb), rgb)
-
-        gray = Image.new("L", (4, 4))
-        converted = prepare_image(gray)
-        self.assertIsNot(converted, gray)
-        self.assertEqual(converted.mode, "RGB")
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "photo.png"
-            rgb.save(path)
-            loaded = prepare_image(path)
-            self.assertEqual(loaded.size, (4, 4))
-            self.assertEqual(loaded.mode, "RGB")
-
 
 class DetectionTests(unittest.TestCase):
     def setUp(self):
@@ -182,7 +143,7 @@ class DetectionTests(unittest.TestCase):
         def detect(path, **kwargs):
             prepared_paths.append(path)
             with Image.open(path) as prepared:
-                self.assertEqual(prepared.format, "BMP")
+                self.assertEqual(prepared.format, "PNG")
                 self.assertEqual(prepared.mode, "RGB")
                 self.assertEqual(prepared.size, (2, 3))
                 self.assertEqual(prepared.getpixel((1, 0)), (255, 0, 0))

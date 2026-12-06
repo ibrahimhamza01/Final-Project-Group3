@@ -1,67 +1,66 @@
 # Reproducibility and Environment Guide
 
-This guide documents Python compatibility, dependency management, CPU vs. GPU setups, frozen configuration invariants, and offline verification for WildQuest.
+Use Python 3.13 to reproduce the Linux CI environment. The pinned dependencies require Python 3.11 or newer. Git preserves LF line endings for the frozen manifest, checksum, and class mapping so their byte hashes are portable.
 
-## Python & Platform Compatibility
+## Environment profiles
 
-- **Supported Python:** Python `3.10` or newer (verified on Linux x86-64 with Python `3.13.14`; GitHub Actions CI runs on `ubuntu-latest` with Python `3.13`).
-- **Line Endings:** `.gitattributes` enforces `LF` line endings on `Code/configs/dataset_manifest.csv` and `dataset_manifest.sha256` so SHA-256 verification succeeds identically on Windows, macOS, and Linux.
+| Profile | Purpose | Verification |
+|---|---|---|
+| `cpu-ci` | Clean CPU install for the complete suite | Requires all pinned packages, including NumPy and Streamlit, CPU builds of PyTorch and torchvision, and the CPU detector packages |
+| `development` | Local development and CPU tests in an existing CPU or CUDA environment | Requires the same package versions, a working torchvision CPU operator, and compatible PyTorch, torchvision, and detector package variants |
+| `gpu` | Full CUDA classifier and detector runtime | Also requires a visible CUDA device and the GPU detector distributions with ONNX Runtime advertising its CUDA provider |
 
-## Dependency Files
+The checker reads package pins from `Code/requirements.txt` and `app/requirements.txt`. It reports checkpoint, detector bundle, and dataset directory availability as optional. GPU verification checks the installed builds and providers. Real inference is a separate check of driver and provider operation on a specific model. The checker leaves packages and artifacts untouched.
 
-- `Code/requirements.txt` — Core CV, training, evaluation, and CPU MegaDetector dependencies:
-  - `torch==2.13.0`, `torchvision==0.28.0`
-  - `Pillow==12.2.0`, `pandas==3.0.5`, `matplotlib==3.11.1`
-  - `sparrow-engine==0.1.32`, `onnxruntime==1.25.1`
-- `app/requirements.txt` — Streamlit UI dependencies (`streamlit==1.67.0`, `Pillow==12.2.0`).
-- `Code/requirements-ci.txt` — Combines `Code/requirements.txt` and `app/requirements.txt` for full-suite CI and local development.
+### Clean CPU setup
 
-## CPU vs. GPU Environments
-
-> **Important:** `sparrow-engine` / `onnxruntime` (CPU) and `sparrow-engine-gpu` / `onnxruntime-gpu` (CUDA) share the same Python import names (`sparrow_engine`, `onnxruntime`). Never install both pairs into the same environment, and do not overwrite a working GPU environment with CPU packages.
-
-### 1. Clean CPU Environment (Local Dev & CI)
+Create and activate a fresh Python 3.13 virtual environment. From the repository root, follow the CI install order:
 
 ```bash
 python -m pip install --upgrade pip
 python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.13.0 torchvision==0.28.0
-python -m pip install -r Code/requirements-ci.txt
+python -m pip install -r Code/requirements.txt -r app/requirements.txt
 python -m pip check
+python Code/scripts/check_environment.py --profile cpu-ci
 ```
 
-### 2. GPU Environment (AWS EC2 `dl-venv` or Fresh CUDA Setup)
+For the mock app alone, follow the lighter [application setup](app_setup.md). The full environment profile is for developers running the complete test suite.
 
-1. On AWS EC2, activate the course-provided `dl-venv` if it already contains the verified CUDA PyTorch and detector packages.
-2. In a fresh CUDA environment, **install CUDA-compatible PyTorch and torchvision first**, then install the remaining shared dependencies and GPU detector pair:
-   ```bash
-   python -m pip install \
-     -r <(sed -E '/^(sparrow-engine|onnxruntime)==/d' Code/requirements.txt) \
-     sparrow-engine-gpu==0.1.32 onnxruntime-gpu==1.25.1
-   python -m pip check
-   ```
-3. Verify CUDA visibility:
-   ```bash
-   python Code/scripts/check_environment.py
-   ```
-   Confirm `cuda_available=True` for PyTorch and `CUDAExecutionProvider` in ONNX Runtime providers.
+### CUDA setup
 
-## Frozen Artifacts & Seed Reproducibility
-
-- **Dataset Manifest:** `Code/configs/dataset_manifest.csv` (verified against `Code/configs/dataset_manifest.sha256`).
-- **Class Mapping:** `Code/configs/class_mapping.json` (25 species, IDs `0`–`24`).
-- **Training Config:** `Code/configs/train_efficientnet_b0.json` (`seed: 42`).
-- **Gamification Config:** `Code/configs/gamification.json`.
-
-Run repository integrity checks anytime:
+Keep the working course EC2 `dl-venv` and verify it in place. In a fresh CUDA environment, install compatible CUDA builds of the pinned PyTorch and torchvision versions first. Then install the shared packages and GPU detector pair using the [CUDA detector instructions](inference_pipeline.md#cuda-detector). The CPU and GPU variants of SPARROW-Engine and ONNX Runtime share import names, so install only the pair that matches the environment.
 
 ```bash
-python Code/scripts/check_repository.py
+python -m pip check
+python Code/scripts/check_environment.py --profile gpu
 ```
 
-## Offline & Credential-Free Testing
+For CPU-only testing in an existing CUDA build when GPU visibility is unavailable, use `--profile development`. Environment checks never reinstall packages.
 
-All automated tests under `Code/tests/` run on CPU without AWS credentials, S3 access, downloaded datasets, or trained model weights by using synthetic fixtures, mock providers, generated images, and temporary SQLite databases:
+## Authorized artifacts and experiment records
+
+| Artifact | Retrieval and storage |
+|---|---|
+| Frozen dataset | Use the team's existing course AWS access and AWS CLI v2. The downloader uses the configured team S3 prefix in `Code/scripts/get_dataset.py`. The download and `--verify-only` options both check images from every split. Use them only for separately authorized whole-dataset provisioning or verification. Development uses approved train/validation data or synthetic fixtures. [Dataset instructions](../README.md#dataset-and-reproducibility) |
+| Classifier checkpoint | Request the approved `best.pt` from the team and place it at `outputs/baselines/efficientnet_b0_v1/best.pt` or pass its local path. [App artifact guide](app_setup.md#2-get-the-two-model-files-real-mode-only) |
+| Detector bundle | Use SPARROW Model Zoo release 0.33.0's `MDV6-yolov10-e` archive and the checksum and extraction instructions in the detector guide. [Detector setup](animal_detection.md#set-up-the-isolated-cpu-environment) |
+| Training run | Keep the exact configuration, seed, code revision, `history.csv`, and validation-selected EfficientNet-B0 checkpoint under `outputs/`. [Training and checkpoint selection](../src/wildquest/classifier/README.md) |
+| CV and final evaluation | Keep run metadata, resolved configuration, selected sample inventory, predictions, failure records, and metric summaries under the relevant ignored output directory. Keep General and DMV results separate. [CV validation](cv_pipeline_validation.md) · [Final evaluation](final_evaluation.md) |
+
+The integrity checker pins the approved manifest and class-mapping bytes from main at `883879bcfedae82122feb9264e7ca3b4699d04e3` and validates the checksum record. A regenerated local checksum cannot authorize a change. Agree any future dataset freeze with the team and update the approved fingerprints through review.
+
+## Offline checks and repository hygiene
 
 ```bash
+python Code/scripts/check_environment.py
+python Code/scripts/check_repository.py --check-python
 python -m unittest discover -s Code/tests -v
+git diff --check
+git diff --cached --check
 ```
+
+Repository checks use the Git index and visible untracked files. They test actual ignore behavior and reject tracked generated paths even if they are ignored. The content checks examine working files and reject symbolic links before reading. The frozen checks also verify index contents. Use `Code/docs/figures/` for intentional documentation figures. App image assets require exact-path approval in the checker. Raw uploads and retained photos belong under ignored runtime paths.
+
+Credential detection checks common filenames and selected signatures in text files up to 1 MiB. The report identifies paths and rule names. Binary formats, encoded secrets, Git history, and formats outside those signatures require separate review.
+
+CI runs the complete suite with synthetic fixtures, mock providers, generated temporary images, and temporary databases. Setup installs packages before tests. The checks and suite themselves require no credentials, downloaded datasets, checkpoint files, or external inference services.

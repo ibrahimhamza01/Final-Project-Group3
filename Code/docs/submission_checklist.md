@@ -10,20 +10,30 @@ Verify all required top-level directories and deliverables are present:
 - [ ] `Group-Proposal/` — Finalized Group Proposal PDF.
 - [ ] `Final-Group-Project-Report/` — Final Group Project Report PDF.
 - [ ] `Final-Group-Presentation/` — Final Group Presentation PDF.
-- [ ] Individual project directories — Named according to course requirements and containing each member's individual report and code.
+- [ ] Each member supplies the exact individual folder structure below.
+
+```text
+firstname-lastname-individual-project/
+├── Code/
+└── Individual-Final-Project-Report/
+    └── firstname-lastname-final-project.pdf
+```
+
+The professor requires the group project's code under `Code/`. The Streamlit implementation lives in the top-level `app/` directory. Confirm the final submission packaging for that directory with the team and course staff before approving the deliverables.
 
 ## 2. Deliverable & Reproducibility Verification
 
 - [ ] Group proposal, group report, and group presentation PDFs are finalized and readable.
 - [ ] Individual reports and code are placed in the required individual folders with exact required naming.
 - [ ] Root `README.md` and `Code/README.md` execution instructions are accurate and verified from a clean clone.
+- [ ] [Attributions and external resources](attributions.md) cover the data, models, and software used in the submission.
 - [ ] All team members and course staff (if required) are added as repository collaborators, and the repository link is accessible.
 - [ ] Frozen manifest (`Code/configs/dataset_manifest.csv` + `.sha256`) and 25-class mapping (`Code/configs/class_mapping.json`) are intact.
 - [ ] No raw/held-out images, local SQLite databases, model checkpoints, or secrets are committed.
 - [ ] All checks and tests pass on `main`:
   ```bash
-  python Code/scripts/check_environment.py
-  python Code/scripts/check_repository.py
+  python Code/scripts/check_environment.py --profile cpu-ci
+  python Code/scripts/check_repository.py --check-python
   python -m unittest discover -s Code/tests -v
   ```
 - [ ] GitHub Actions CI (`CPU Tests & Integrity Checks`) is green on the final `main` commit.

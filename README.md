@@ -1,78 +1,53 @@
 # WildQuest
 
-WildQuest identifies common wildlife photographed in Washington, D.C., Maryland, and Northern Virginia. It combines a pretrained MegaDetector V6 animal detector, a 25-class EfficientNet-B0 species classifier, an SQLite observation/XP gamification backend, and a Streamlit web interface.
+WildQuest is a photo identification tool and wildlife field journal for Washington, D.C., Maryland, and Northern Virginia. It recognizes 25 selected species of birds, mammals, reptiles, and amphibians. [Species and class IDs](Code/configs/class_mapping.json)
 
-## Repository Structure
+The Streamlit app accepts a photo, uses MegaDetector V6 to locate animals, and runs an EfficientNet-B0 species classifier on each crop. SQLite stores observations, XP, collection progress, and resumable identification sessions. [Application architecture](Code/docs/app_integration.md) · [Inference pipeline](Code/docs/inference_pipeline.md)
 
-- `Code/` — Core Python modules (`src/wildquest/`), CLI scripts (`scripts/`), frozen configs (`configs/`), documentation (`docs/`), and `unittest` suite (`tests/`).
-- `app/` — Streamlit application (`streamlit_app.py`), rendering helpers, and deterministic demo providers.
-- `Group-Proposal/` — Group project proposal deliverables.
-- `Final-Group-Project-Report/` — Final group report deliverables.
-- `Final-Group-Presentation/` — Final group presentation deliverables.
+## Try the app
 
-## Quick Start (CPU / Development)
-
-Run all commands from the **repository root** (Python 3.10+ required; CI verifies on Python 3.13):
+Run these commands from the repository root with Python 3.13. The mock app uses generated predictions and a separate demo database.
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate  # On Windows PowerShell: .venv\Scripts\Activate.ps1
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r app/requirements.txt
+python -m streamlit run app/streamlit_app.py -- --mode mock
+```
+
+Open the app and choose a demo scenario in the sidebar. [localhost:8501](http://localhost:8501)
+
+## Develop and run real inference
+
+Activate a fresh Python 3.13 virtual environment and use the same CPU installation sequence as CI.
+
+```bash
 python -m pip install --upgrade pip
-python -m pip install -r Code/requirements-ci.txt
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.13.0 torchvision==0.28.0
+python -m pip install -r Code/requirements.txt -r app/requirements.txt
+python -m pip check
 ```
 
-Verify your environment, repository integrity, and automated tests (no AWS credentials, dataset, or model weights required):
+Real mode uses the uploaded photo, the team's approved `best.pt` checkpoint, and the `MDV6-yolov10-e` detector bundle. [Real app setup and artifact paths](Code/docs/app_setup.md) · [Environment profiles and CUDA setup](Code/docs/reproducibility.md)
+
+## Reproduce experiments
+
+- Use synthetic fixtures or approved train and validation images for development. Dataset download and verification cover both held-out splits and require separate authorization. [Dataset procedures](Code/README.md#dataset-and-reproducibility)
+- Find the training, standalone evaluation, and paired full-image and detector-crop validation procedures in the experiment guides. [Training and standalone evaluation](Code/README.md#execution-order) · [CV validation](Code/docs/cv_pipeline_validation.md)
+- The General and DMV test sets are reserved for team-authorized final evaluation after the model and protocol are frozen. [Final evaluation protocol](Code/docs/final_evaluation.md)
+
+## Contributing
+
+Start from an assigned issue and branch from `main`, for example `fix/<topic>`. Keep changes scoped to the issue. Open a pull request to `main` using the template, link the issue, and wait for review and the **CPU Tests & Integrity Checks** job to pass. Avoid direct pushes to `main` and force pushes to shared branches.
+
+Keep the frozen manifest, checksum, and class mapping intact. Keep raw images, checkpoints, local databases, credentials, and generated outputs out of Git. Run these checks from the CPU environment before opening the pull request.
 
 ```bash
-python Code/scripts/check_environment.py
-python Code/scripts/check_repository.py
+python Code/scripts/check_environment.py --profile cpu-ci
+python Code/scripts/check_repository.py --check-python
 python -m unittest discover -s Code/tests -v
+git diff --check
+git diff --cached --check
 ```
 
-For GPU training/inference setup and CPU vs. CUDA package differences, see [Reproducibility & Environment Guide](Code/docs/reproducibility.md).
-
-## End-to-End Execution Order
-
-1. **Download and verify the dataset** (requires AWS CLI v2 and team S3 read access):
-   ```bash
-   python Code/scripts/get_dataset.py
-   python Code/scripts/get_dataset.py --verify-only
-   ```
-2. **Run automated tests**:
-   ```bash
-   python -m unittest discover -s Code/tests -v
-   ```
-3. **Train EfficientNet-B0** (or run `--smoke-test` first):
-   ```bash
-   python Code/scripts/train_classifier.py --smoke-test
-   python Code/scripts/train_classifier.py
-   ```
-4. **Analyze validation performance**:
-   ```bash
-   python Code/scripts/analyze_validation.py
-   ```
-5. **Run integrated detection + classification on a photo**:
-   ```bash
-   python Code/scripts/predict_image.py \
-     --image data/raw/images/train/02/18592269.jpg \
-     --model-bundle outputs/detection/models/sparrow-zoo-0.33.0/MDV6-yolov10-e
-   ```
-6. **Launch the Streamlit app**:
-   ```bash
-   streamlit run app/streamlit_app.py
-   ```
-
-## Documentation
-
-- [Code Overview & CLI Details](Code/README.md)
-- [Reproducibility & Environment Guide](Code/docs/reproducibility.md)
-- [Inference Pipeline Guide](Code/docs/inference_pipeline.md)
-- [Animal Detection Guide](Code/docs/animal_detection.md)
-- [Observation & XP System Guide](Code/docs/observation_system.md)
-- [App Setup Guide](Code/docs/app_setup.md)
-- [Contributing Guidelines](CONTRIBUTING.md)
-- [Attributions & Licenses](ATTRIBUTIONS.md)
-- [Final Submission Checklist](Code/docs/submission_checklist.md)
-Issue → branch → PR → review → merge. Do not commit raw images, model weights, or credentials.
-
-Run classifier checks on validation or synthetic fixtures using the [final evaluation guide](Code/docs/final_evaluation.md). It documents image integrity, failure-aware metrics, and the protocol required for future General and DMV test runs.
+The suite uses synthetic fixtures and runs without AWS credentials, datasets, model weights, or GPU devices. [Submission checklist](Code/docs/submission_checklist.md) · [Attributions and licenses](Code/docs/attributions.md)
