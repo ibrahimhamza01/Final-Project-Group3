@@ -30,6 +30,10 @@ python -m pip check
 
 Real mode uses the uploaded photo, the team's approved `best.pt` checkpoint, and the `MDV6-yolov10-e` detector bundle. [Real app setup and artifact paths](Code/docs/app_setup.md) · [Environment profiles and CUDA setup](Code/docs/reproducibility.md)
 
+The V2 backend and CLI use ConvNeXt-Small 384 for standalone identification
+and adaptive discovery. The CLI supports CUDA and CPU with the approved model
+artifacts. [V2 setup and CLI commands](Code/docs/cv_pipeline_improvement.md#v2-runtime)
+
 ## Reproduce experiments
 
 - Use synthetic fixtures or approved train and validation images for development. Dataset download and verification cover both held-out splits and require separate authorization. [Dataset procedures](Code/README.md#dataset-and-reproducibility)

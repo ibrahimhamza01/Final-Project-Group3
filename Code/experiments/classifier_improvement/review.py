@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -45,6 +46,7 @@ BASELINES = {
            "8e5bdb0bd978b37f73360969665d298d0867feee37633f014f09eaa1b2fbf2a2"),
 }
 TRACE_DIR = ROOT / "outputs/cv_improvement/v2-backend-integration-live-20261206"
+TRACE_REVISION = "0b71a517cff05364479e9296b8ca46299fd264dc"  # PR #30 merge
 TRACE_HASHES = {
     "run_metadata.json": "bcd8b9e06193ed9932d0e55393e4a4085ee776c339fbf61eefd6af8e981ad48d",
     "live_responses.jsonl": "9545fe85ea23c92ad200d4003712fc4c1429e763496d0e78c9ffba0060bb1e6a",
@@ -144,11 +146,15 @@ def verify_detector_artifacts():
     expected = {f'{DETECTOR["bundle"]}/{p}' for p in ("manifest.toml", "1/model.onnx", "labels.txt")}
     if meta["config"]["detector"] != DETECTOR or set(tracked) != expected:
         raise ValueError("Historical detector settings or artifact inventory differ")
-    for path in [*expected, "Code/configs/inference_v2.json"]:
+    for path in expected:
         if sha256(ROOT / path) != paths[path]:
             raise ValueError(f"Detector provenance changed: {path}")
+    legacy_config = CODE / "configs/inference_v2_efficientnet.json"
+    if sha256(legacy_config) != paths["Code/configs/inference_v2.json"]:
+        raise ValueError(f"Historical detector configuration changed: {legacy_config}")
     for path, digest in meta["inference_code"].items():
-        if sha256(ROOT / path) != digest:
+        source = subprocess.check_output(["git", "show", f"{TRACE_REVISION}:{path}"], cwd=ROOT)
+        if hashlib.sha256(source).hexdigest() != digest:
             raise ValueError(f"Original V2 trace implementation changed: {path}")
     return meta, tracked
 

@@ -79,11 +79,11 @@ See the [CV pipeline validation guide](docs/cv_pipeline_validation.md) for GPU a
 ## V2 inference backend
 
 Streamlit real mode uses the legacy MegaDetector and EfficientNet crop pipeline.
-V2 is available separately through `AdaptivePipeline` and the CLI below. The
-identification config runs the C1 checkpoint without initializing a detector.
-The adaptive config uses the original EfficientNet and MegaDetector V6 for
-localized and whole-image suggestions. All V2 suggestions require verification
-before they are eligible for XP.
+V2 is available through `AdaptivePipeline` and the CLI below. Both default
+configurations use the approved ConvNeXt-Small 384 checkpoint. Identification
+skips the detector. Adaptive discovery pairs the classifier with MegaDetector
+V6 for localized and whole-image suggestions. V2 suggestions require explicit
+verification before they are eligible for XP.
 
 ```bash
 python Code/scripts/predict_image_v2.py --config Code/configs/identification_v2.json --image path/to/photo.jpg
@@ -91,9 +91,10 @@ python Code/scripts/predict_image_v2.py --config Code/configs/inference_v2.json 
 ```
 
 The selected configs default to CUDA. Use `--device cpu` with the CPU runtime
-and the same local artifacts. C2 and Grounding DINO are experimental alternatives.
-Streamlit integration and formal V2 evaluation are pending. See the
-[V2 backend and experiment guide](docs/cv_pipeline_improvement.md).
+and the same local artifacts. The previous C1 and original EfficientNet-B0
+policies are available through the `*_v2_efficientnet.json` configurations.
+Streamlit integration and formal V2 evaluation are pending.
+[Artifact setup, rollback, and validation commands](docs/cv_pipeline_improvement.md#v2-runtime)
 
 ## Standalone Model Evaluation
 

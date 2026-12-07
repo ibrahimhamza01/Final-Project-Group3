@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the selected adaptive backend on frozen validation and audit the responses."""
+"""Reproduce or report the historical EfficientNet V2 validation run."""
 
 import argparse
 import json
@@ -14,7 +14,7 @@ import torch
 from PIL import Image
 
 from predict_image import _device
-from predict_image_v2 import DEFAULT_CONFIG, ROOT, load_config, make_detector
+from predict_image_v2 import DEFAULT_CONFIG, LEGACY_ADAPTIVE_CONFIG, ROOT, load_config, make_detector
 from wildquest.detection.megadetector import read_model_bundle
 from wildquest.evaluation.cv_validation_reports import dump
 from wildquest.evaluation.improvement import BASELINE, MEGA
@@ -71,7 +71,7 @@ def metadata(config_path, config, rows, manifest_sha):
     manifest, _, weights = read_model_bundle(bundle)
     artifact_paths = [config_path.resolve(), ROOT / BASELINE, manifest, weights, bundle / "labels.txt"]
     code_paths = [ROOT / "Code/src/wildquest" / f for f in (
-        "inference/adaptive.py", "inference/classifier.py", "inference/pipeline.py",
+        "inference/adaptive.py", "inference/classifier.py", "inference/pipeline.py", "inference/v2.py",
         "detection/megadetector.py", "detection/crops.py", "classifier/dataset.py",
         "classifier/model.py", "evaluation/pipeline_validation.py", "evaluation/live_v2.py",
     )]
@@ -175,15 +175,20 @@ def _run_locked(config_path, output, *, resume, report_only):
         raise ValueError("Live validation inventory is incomplete")
     from wildquest.evaluation.live_v2 import write_reports
     recorded = json.loads(metadata_path.read_text())
-    if any(sha256(Path(path)) != digest for path, digest in recorded["artifacts"].items()):
-        raise ValueError("A recorded inference artifact changed after initialization")
+    for path, digest in recorded["artifacts"].items():
+        artifact = Path(path)
+        if report_only and artifact == DEFAULT_CONFIG:
+            # PR #30 recorded the EfficientNet config at the path now used by ConvNeXt.
+            artifact = LEGACY_ADAPTIVE_CONFIG
+        if sha256(artifact) != digest:
+            raise ValueError(f"A recorded inference artifact changed after initialization: {artifact}")
     summary = write_reports(ROOT, output, rows, species, attempts, config)
     return int(bool(summary["policy_audit_mismatches"] or summary["runtime_errors"]))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--config", type=Path, default=LEGACY_ADAPTIVE_CONFIG)
     parser.add_argument("--output", required=True, type=Path)
     exclusive = parser.add_mutually_exclusive_group()
     exclusive.add_argument("--resume", action="store_true")

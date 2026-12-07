@@ -319,7 +319,7 @@ def score(data, policy, idx, labels, groups, species, *, detailed=True):
 
 
 def historical_policy():
-    previous = json.loads((CODE / "configs/inference_v2.json").read_text())["policy"]
+    previous = json.loads((CODE / "configs/inference_v2_efficientnet.json").read_text())["policy"]
     return {"published_v2": previous}
 
 

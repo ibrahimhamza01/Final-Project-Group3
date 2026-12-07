@@ -1,17 +1,6 @@
 {
   "mode": "adaptive",
-  "checkpoint": "outputs/baselines/efficientnet_b0_v1/best.pt",
   "device": "cuda:0",
-  "detector": {
-    "kind": "megadetector",
-    "bundle": "outputs/detection/model-zoo-0.33.0.ciHmFu/MDV6-yolov10-e",
-    "threshold": 0.20
-  },
-  "policy": {
-    "padding": 0.15,
-    "alpha": 0.50,
-    "temperature_by_source": {"full_image": 1.50, "crop": 1.60},
-    "confidence_by_source": {"full_image": 0.70, "crop": 0.65, "fusion": 0.50},
-    "minimum_margin": 0.15
-  }
+  "selected_policy": "adaptive",
+  "detector_bundle": "outputs/detection/model-zoo-0.33.0.ciHmFu/MDV6-yolov10-e"
 }

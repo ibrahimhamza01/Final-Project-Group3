@@ -93,7 +93,7 @@ def audit_response(attempt, policy, species):
 
     def check_evidence(evidence, scores, ranked_ids, source, disagreement=None, box=None):
         classification = evidence["classification"]
-        temp = policy["temperature_by_source"].get(source)
+        temp = policy.get("temperature_by_source", {}).get(source)
         confidence = max(scores)
         scaled = scores
         if temp is not None:
@@ -114,9 +114,14 @@ def audit_response(attempt, policy, species):
               "class_mapping_or_score_mismatch")
         margin = scaled[ranked_ids[0]] - scaled[ranked_ids[1]]
         reasons = []
-        if scaled[ranked_ids[0]] < policy["confidence_by_source"][source]:
+        # Audit the inclusive thresholds against the validated, emitted scores.
+        # The independent calibration calculation can round differently at a cutoff.
+        returned_margin = top3[0]["confidence"] - top3[1]["confidence"]
+        threshold = policy.get("confidence_by_source", {}).get(source, policy.get("confidence_threshold"))
+        if threshold is not None and top3[0]["confidence"] < threshold:
             reasons.append("low_confidence")
-        if margin < policy["minimum_margin"]:
+        minimum_margin = policy.get("minimum_margin")
+        if minimum_margin is not None and returned_margin < minimum_margin:
             reasons.append("small_class_margin")
         if box and min(box[2]-box[0], box[3]-box[1]) < policy.get("minimum_crop_side", 16):
             reasons.append("small_crop")
