@@ -70,6 +70,17 @@ python Code/scripts/predict_image.py \
 
 Use the local path to your unpacked MegaDetector bundle. The command defaults to CPU inference and writes one JSON result with a box and Top-3 species predictions for each detected animal. See the [integrated inference guide](docs/inference_pipeline.md) for environment setup, CUDA options, and exit codes.
 
+## Wildlife agent
+
+A standalone, LLM-agnostic agent answers wildlife questions, judges whether a reported sighting is plausible, recommends species to look for, and generates quests. It uses only the standard library and does not load the vision models, Streamlit, or the observation database.
+
+```bash
+python Code/scripts/run_wildlife_agent.py tool resolve_species --args name="Northern Cardinal"
+python Code/scripts/run_wildlife_agent.py assess --species "Northern Cardinal" --lat 38.90 --lon -77.04 --date 2026-11-20
+```
+
+The first command needs no API key. See the [wildlife agent guide](docs/wildlife_agent.md) for setup, the request and response contracts, safety limits, and evaluation.
+
 ## CV Pipeline Validation
 
 Compare full-image EfficientNet-B0 recognition with MegaDetector crops on the frozen validation split. The experiment verifies only selected validation image files and writes paired predictions, failure-aware metrics, latency, and review examples to a fresh directory under `outputs/cv_validation/`.
