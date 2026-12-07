@@ -19,17 +19,14 @@ from torch.utils.data import DataLoader
 _EXPERIMENT_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _EXPERIMENT_DIR.parents[2]
 _CODE_SRC = _REPO_ROOT / "Code" / "src"
-for _p in (str(_EXPERIMENT_DIR), str(_CODE_SRC)):
+for _p in (str(_REPO_ROOT / "Code"), str(_CODE_SRC)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 from wildquest.evaluation.improvement import partition
-from wildquest.evaluation.pipeline_validation import supervised_selection
-from wildquest.inference.classifier import _resolve_device
 
-from model.architecture import build_experimental_model
-from model.dataset import WildQuestImageDataset
-from model.transforms import build_eval_transform
+from experiments.classifier_improvement.model.dataset import WildQuestImageDataset, load_frozen_splits
+from experiments.classifier_improvement.predict import ExperimentalClassifier
 
 
 def compute_ece(probs: np.ndarray, labels: np.ndarray, n_bins: int = 10) -> tuple[float, list[dict[str, float]]]:
@@ -179,42 +176,25 @@ def evaluate_checkpoint(
     device_name: str = "cuda:0",
     batch_size: int = 32,
     num_workers: int = 4,
+    checkpoint_sha256: str | None = None,
 ) -> dict[str, Any]:
-    device = _resolve_device(device_name)
-    payload = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-    config = payload.get("config", {})
-    arch = str(payload.get("arch") or config.get("arch"))
-    image_size = int(payload.get("image_size") or config.get("image_size") or 384)
-    eval_crop_pct = float(payload.get("eval_crop_pct") or config.get("eval_crop_pct") or 0.875)
-    num_classes = int(payload.get("num_classes") or 25)
-
-    model, _ = build_experimental_model(
-        arch,
-        num_classes=num_classes,
-        pretrained=False,
-        drop_path_rate=float(config.get("drop_path_rate", 0.0)),
-        dropout=float(config.get("dropout", 0.0)),
-    )
-    model.load_state_dict(payload["model_state_dict"], strict=True)
-    model.eval().to(device)
-
-    configs_dir = repo_root / "Code" / "configs"
-    val_rows, _, manifest_sha = supervised_selection(configs_dir, "val")
-    mapping = json.loads((configs_dir / "class_mapping.json").read_text(encoding="utf-8"))
-    species = [mapping["id_to_label"][str(i)] for i in range(num_classes)]
-
-    dataset = WildQuestImageDataset(repo_root, val_rows, build_eval_transform(image_size, crop_pct=eval_crop_pct))
+    if type(batch_size) is not int or batch_size < 1 or type(num_workers) is not int or num_workers < 0:
+        raise ValueError("Batch size must be positive and worker count nonnegative")
+    _, val_rows, meta = load_frozen_splits(repo_root, val_partition=None)
+    species = meta["species"]
+    classifier = ExperimentalClassifier(checkpoint_path, device=device_name,
+                                        checkpoint_sha256=checkpoint_sha256)
+    output_dir.mkdir(parents=True, exist_ok=False)
+    dataset = WildQuestImageDataset(repo_root, val_rows, classifier._transform)
     loader = DataLoader(
-        dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=device.type == "cuda",
+        dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers,
+        pin_memory=classifier.device.type == "cuda",
+        **({"prefetch_factor": 1} if num_workers else {}),
     )
 
     all_logits = []
     for images, _ in loader:
-        logits = model(images.to(device, non_blocking=True)).detach().float().cpu()
+        logits = classifier.forward_logits(images)
         all_logits.append(logits)
     logits_tensor = torch.cat(all_logits, dim=0)
     labels = np.array([int(r["class_id"]) for r in val_rows], dtype=np.int64)
@@ -230,9 +210,12 @@ def evaluate_checkpoint(
 
     metrics = {
         "checkpoint": str(checkpoint_path),
-        "arch": arch,
-        "image_size": image_size,
-        "manifest_sha256": manifest_sha,
+        "arch": classifier.arch,
+        "image_size": classifier.image_size,
+        "manifest_sha256": meta["manifest_sha256"],
+        "inference": classifier.metadata,
+        "batch_size": batch_size,
+        "num_workers": num_workers,
         "fitted_temperature_dev": temperature,
         "development": summarize_split(
             logits_tensor[dev_idx], labels[dev_idx], [val_rows[i] for i in dev_idx], species, temperature
@@ -245,14 +228,15 @@ def evaluate_checkpoint(
         ),
     }
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
 
+    np.savez_compressed(output_dir / "vectors.npz", logits=logits_tensor.numpy(),
+                        photo_ids=np.array([row["photo_id"] for row in val_rows]), labels=labels)
     cal_probs = F.softmax(logits_tensor / temperature, dim=-1).numpy()
     preds = cal_probs.argmax(axis=1)
     with (output_dir / "predictions.csv").open("w", encoding="utf-8", newline="") as f:
         fields = ["photo_id", "partition", "true_class_id", "pred_class_id", "confidence"] + [
-            f"prob_{i}" for i in range(num_classes)
+            f"prob_{i}" for i in range(classifier.num_classes)
         ]
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
@@ -264,7 +248,7 @@ def evaluate_checkpoint(
                 "pred_class_id": int(preds[idx]),
                 "confidence": round(float(cal_probs[idx, preds[idx]]), 6),
             }
-            for c in range(num_classes):
+            for c in range(classifier.num_classes):
                 rec[f"prob_{c}"] = round(float(cal_probs[idx, c]), 6)
             writer.writerow(rec)
 
@@ -315,17 +299,18 @@ def _save_plots(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate Issue #32 experimental classifier")
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--checkpoint-sha256")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=4)
     args = parser.parse_args()
 
-    output_dir = args.output or args.checkpoint.parent
     evaluate_checkpoint(
         args.checkpoint,
-        output_dir,
+        args.output,
         device_name=args.device,
+        checkpoint_sha256=args.checkpoint_sha256,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
     )

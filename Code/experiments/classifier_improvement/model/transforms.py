@@ -15,7 +15,8 @@ from .architecture import IMAGENET_MEAN, IMAGENET_STD
 
 def eval_resize_size(image_size: int, crop_pct: float = 0.875) -> int:
     """Compute the deterministic resize shorter-side before center cropping."""
-    if image_size < 16 or not (0.5 <= crop_pct <= 1.0):
+    if (type(image_size) is not int or image_size < 16
+            or type(crop_pct) not in (int, float) or not 0.5 <= crop_pct <= 1.0):
         raise ValueError(f"Invalid image_size={image_size} or crop_pct={crop_pct}")
     return int(round(image_size / crop_pct))
 
@@ -80,7 +81,8 @@ def apply_mixup_cutmix(
     if label_smoothing > 0.0:
         one_hot = one_hot * (1.0 - label_smoothing) + label_smoothing / num_classes
 
-    if images.size(0) < 2 or mix_prob <= 0.0 or torch.rand(1).item() > mix_prob:
+    if (images.size(0) < 2 or mix_prob <= 0 or max(mixup_alpha, cutmix_alpha) <= 0
+            or torch.rand(1).item() >= mix_prob):
         return images, one_hot
 
     use_cutmix = cutmix_alpha > 0.0 and (mixup_alpha <= 0.0 or torch.rand(1).item() >= 0.5)

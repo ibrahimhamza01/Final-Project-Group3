@@ -8,6 +8,7 @@ from typing import Any
 import torch
 from torch import nn
 from torchvision import models
+from torchvision.ops import StochasticDepth
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
@@ -53,12 +54,18 @@ def build_experimental_model(
     weights = weights_enum.IMAGENET1K_V1 if weights_enum is not None else None
 
     kwargs: dict[str, Any] = {"weights": weights}
-    if spec.family == "convnext":
+    if spec.family in {"convnext", "efficientnet"}:
         kwargs["stochastic_depth_prob"] = drop_path_rate
-    if spec.family == "efficientnet":
+    if spec.family in {"efficientnet", "swin"}:
         kwargs["dropout"] = dropout
 
     model = builder(**kwargs)
+    if spec.family == "swin":
+        # The torchvision Swin factories fix their maximum depth drop probability.
+        layers = [module for module in model.modules() if isinstance(module, StochasticDepth)]
+        factory_max = max(layer.p for layer in layers)
+        for layer in layers:
+            layer.p *= drop_path_rate / factory_max
     head_prefix = _replace_head(model, spec.family, num_classes=num_classes, dropout=dropout)
 
     metadata = {
