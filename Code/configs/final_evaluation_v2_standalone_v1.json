@@ -1,6 +1,6 @@
 {
   "run_id": "v2-standalone-formal-v1",
-  "final_model_selected": false,
+  "final_model_selected": true,
   "checkpoint": "outputs/classifier_experiments/convnext_small_384_v1/best.pt",
   "checkpoint_sha256": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
   "mode": "v2_standalone",
