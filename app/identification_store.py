@@ -5,12 +5,13 @@ import sqlite3
 from contextlib import closing, contextmanager
 from uuid import uuid4
 
+from app.automatic_acceptance import CREATE_CANDIDATE_VIEW
 from app.photos import parse_location
 from app.providers.observations import StorageError, legacy_request_range, storage_message, utc_now
 from wildquest.observations import RequestConflictError
 from wildquest.observations.models import DISCOVERY_REQUEST_PREFIX, to_utc_text
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identification_schema (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -169,6 +170,17 @@ MIGRATION_V5 = (
        BEGIN SELECT RAISE(ABORT, 'Discovery photo source is immutable'); END""",
 )
 
+MIGRATION_V6 = (
+    """ALTER TABLE identification_sessions ADD COLUMN automatic_policy TEXT
+       CHECK (automatic_policy IS NULL OR scope = 'v2-discovery:real')""",
+    """CREATE TRIGGER identification_automatic_policy_immutable
+       BEFORE UPDATE OF automatic_policy ON identification_sessions
+       WHEN NEW.automatic_policy IS NOT OLD.automatic_policy
+       BEGIN SELECT RAISE(ABORT, 'Discovery automatic acceptance policy is immutable'); END""",
+    "DROP VIEW observation_automatic_candidates",
+    CREATE_CANDIDATE_VIEW,
+)
+
 
 def json_text(value):
     return json.dumps(value, allow_nan=False)
@@ -209,6 +221,9 @@ class IdentificationStore:
             if schema["version"] < 5:
                 for statement in MIGRATION_V5:
                     db.execute(statement)
+            if schema["version"] < 6:
+                for statement in MIGRATION_V6:
+                    db.execute(statement)
                 db.execute("UPDATE identification_schema SET version = ? WHERE singleton = 1",
                            (SCHEMA_VERSION,))
 
@@ -226,7 +241,8 @@ class IdentificationStore:
 
     def open_submission(self, user_id, fingerprint, scope, legacy_fingerprint, image_size,
                         observed_at, time_source, latitude, longitude, keep_photo, provenance,
-                        *, historical_scope=None, pixel_digest=None, discovery_source=None):
+                        *, historical_scope=None, pixel_digest=None, discovery_source=None,
+                        automatic_policy=None):
         """Return the canonical submission ID, or existing legacy observation IDs."""
         with self.connection(write=True) as db:
             existing = db.execute(
@@ -260,12 +276,12 @@ class IdentificationStore:
                 """INSERT INTO identification_sessions
                    (id, user_id, fingerprint, scope, width, height, observed_at, time_source,
                     latitude, longitude, keep_photo, provenance, created_at, updated_at, pixel_digest,
-                    discovery_source)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    discovery_source, automatic_policy)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (submission_id, user_id, fingerprint, scope, *image_size,
                  to_utc_text(observed_at), time_source, latitude, longitude, keep_photo,
                  json_text(provenance() if callable(provenance) else provenance), now, now, pixel_digest,
-                 discovery_source),
+                 discovery_source, automatic_policy),
             )
             return submission_id, ()
 

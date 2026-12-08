@@ -64,10 +64,12 @@ class ObservationService:
 
     # ----- writes -------------------------------------------------------------------
 
-    def record(self, event: Union[ObservationEvent, Mapping[str, Any]]) -> RecordResult:
+    def record(self, event: Union[ObservationEvent, Mapping[str, Any]], *,
+               check_automatic_photo: Optional[Callable[[Observation], bool]] = None) -> RecordResult:
         """Store one classified animal and award XP if it qualifies.
 
-        * explicit verification required or legacy confidence below threshold -> NEEDS_REVIEW
+        * app discoveries start pending and may qualify for automatic acceptance in this transaction
+        * legacy confidence below threshold -> NEEDS_REVIEW
         * a retried request_id with the same payload -> DUPLICATE_REQUEST, nothing awarded
         * a reused request_id with a different payload -> RequestConflictError
         """
@@ -98,6 +100,13 @@ class ObservationService:
             else:
                 observation = self.store.insert_observation(event, Status.NEEDS_REVIEW, now)
                 outcome, points = XPOutcome.PENDING_REVIEW, 0
+                if check_automatic_photo is not None and event.request_id.startswith(DISCOVERY_REQUEST_PREFIX):
+                    policy = self.store.automatic_policy(observation)
+                    if policy is not None and check_automatic_photo(observation) is True:
+                        encounter_id, outcome, points = self._verified_reward(observation, event.class_id, now)
+                        observation = self.store.save_automatic_acceptance(observation, policy, encounter_id, outcome)
+                        if points:
+                            self.store.insert_award(observation, outcome, points, now)
             return self._result(self.store.get(observation.id), outcome, points,
                                 outcome is XPOutcome.FIRST_DISCOVERY)
 
@@ -222,6 +231,7 @@ class ObservationService:
                 "species": name,
                 "discovered": bool(verified),
                 "verified_observations": verified,
+                "model_accepted": row["model_accepted"] if row else 0,
                 "pending_review": row["pending"] if row else 0,
                 "encounters": row["encounters"] if row else 0,
                 "first_seen": row["first_seen"] if row and verified else None,

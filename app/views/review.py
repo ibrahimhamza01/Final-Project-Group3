@@ -23,7 +23,7 @@ def render(config, observations):
         st.success(receipt[2])
     pending = {row["id"]: row for row in observations.history(status="NEEDS_REVIEW")}
     if not pending:
-        st.info("No observations are awaiting review. Submit a photo in Wildlife Discovery.")
+        st.info("No observations are awaiting review. Find automatically accepted discoveries in History.")
         return
 
     target = st.session_state.pop("review_target", None)

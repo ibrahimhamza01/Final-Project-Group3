@@ -24,6 +24,7 @@ REVIEW_LABELS = {"APPROVE": "Approved suggestion", "CORRECT_AND_APPROVE": "Corre
                  "REJECT_UNSUPPORTED": "Unsupported species", "REJECT_INVALID": "Invalid or unidentifiable"}
 DISCOVERY_SOURCE_LABELS = {"upload": "Uploaded photograph", "camera": "Live camera capture",
                            None: "Source not recorded"}
+MODEL_ACCEPTED_LABEL = "Model accepted"
 
 _CSS = """
 <style>
@@ -53,9 +54,9 @@ def page_header(title: str, subtitle: str = ""):
                 unsafe_allow_html=True)
 
 
-def status_badge(status: str) -> str:
+def status_badge(status: str, *, model_accepted: bool = False) -> str:
     """HTML pill with an icon and a word, for st.markdown(..., unsafe_allow_html=True)."""
-    label = STATUS_LABELS.get(status, status)
+    label = MODEL_ACCEPTED_LABEL if model_accepted else STATUS_LABELS.get(status, status)
     return f"<span class='wq-pill wq-{escape(status)}'>{escape(label)}</span>"
 
 

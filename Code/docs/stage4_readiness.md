@@ -1,5 +1,7 @@
 # WildQuest Stage 4 readiness and Stage 5 handoff
 
+The verification workflow below records the original Stage 4 run. The later Discovery reward change has its own evidence, checks and proposed Issue #31 revisions. [Current Discovery XP policy](discovery_acceptance.md)
+
 The model and inference settings are ready to carry forward as the freeze candidate. Final system freeze still requires review of the Stage 4 changes, hosted CI on the reviewed revision, the physical webcam check through the SSH tunnel, and approval of the Stage 5 evaluation implementation and protocol. General and DMV held-out image files were untouched. [Issue #31](https://github.com/ibrahimhamza01/WildQuest/issues/31) · [Issue #21](https://github.com/ibrahimhamza01/WildQuest/issues/21)
 
 Tested on December 8, 2026, from `feat/wildquest-v2-final` at `391922599f8c6445824245ab0fbb9e6eb9b8cc52` plus the uncommitted Stage 4 changes. The final freeze record must use the SHA of the reviewed commit. The inference implementation fingerprint remained `84d7892c727e2f613b97d5aaf7764b4aa5228a92bf67a5f21f0a5b5e9934e235`.

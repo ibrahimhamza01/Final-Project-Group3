@@ -5,16 +5,16 @@ WildQuest recognizes 25 supported wildlife species from the Washington, D.C., Ma
 | Activity | Photo source | Result |
 |---|---|---|
 | Photo Identification | Gallery upload | Detector-free ConvNeXt-Small 384 suggestion, calibrated confidence, alternatives and abstention. Saved separately from the journal. |
-| Wildlife Discovery | Uploaded photograph or live camera capture | MegaDetector V6 boxes and localized ConvNeXt suggestions, plus a separate whole-image result. Localized observations enter the journal as pending verification with zero XP. |
+| Wildlife Discovery | Uploaded photograph or live camera capture | MegaDetector V6 boxes and localized ConvNeXt suggestions, plus a separate whole-image result. Eligible model-accepted observations can earn XP. Other localized observations stay pending. |
 
-Review connects discoveries to the journal, collection and XP. Unsupported species and photographs without wildlife can receive confident model suggestions, so every discovery starts pending. Confidence is displayed to two decimal places. Positive values below `0.01%` appear as `<0.01%`.
+Strong single-animal predictions with a matching retained photo can qualify for automatic XP. **Model accepted** identifies that decision in Discovery and History. Unsupported species and photographs without wildlife can receive confident model suggestions. Pending observations use the Review workflow. Confidence is displayed to two decimal places. Positive values below `0.01%` appear as `<0.01%`. [Eligibility and limitations](discovery_acceptance.md)
 
 ## Review a discovery
 
 1. In **Wildlife Discovery**, choose **Upload photograph** or **Live camera capture** and submit the photo. Keep a copy if you want to approve a localized observation later.
-2. Open the animal’s **Review observation** button or choose **Review** in the sidebar. Inspect the source, photo, highlighted animal, padded crop and model evidence. Approval verifies the species shown in the submitted photo. Uploaded photographs remain labeled as uploads after approval.
+2. For a pending observation, open **Review observation** or choose **Review** in the sidebar. Inspect the source, photo, highlighted animal, padded crop and model evidence. Approval verifies the species shown in the submitted photo. Uploaded photographs retain their source label after either kind of decision.
 3. Approve the suggested species, choose a different supported species and give a reason, or reject with a category and reason. A missing original capture allows rejection or leaving the observation pending.
-4. Check the decision and XP in **History**. **Collection** and **Profile** update from the committed verified species and XP ledger.
+4. Check the decision and XP in **History**. **Collection** and **Profile** update from the accepted species and XP ledger. Model-accepted entries are final in this version.
 
 Review decisions belong to the shared local profile for this installation. Anyone with access to this app instance uses the same profile and can review its captures, including their own. Review provenance records the local profile, decision, time, verified species and any required reason. Local review supports the journal and XP. Independent species verification requires a separate reviewer. Demo and real observations, photos and rewards use separate journals.
 
@@ -69,9 +69,9 @@ Open `http://127.0.0.1:8501` from your workstation. Keep the SSH command running
 Use the SSH tunnel above and a browser on a workstation with a physical webcam. Start with a scratch `--data-dir outputs/app-camera-check` if you want a separate journal.
 
 1. Upload a development or personal image in **Photo Identification**. Confirm the species suggestion, calibrated confidence and Top 3. Check that History has no new observation.
-2. In **Wildlife Discovery**, choose **Upload photograph** and confirm that an uploaded photo can create pending observations with the upload source label. Then choose **Live camera capture**. Check denial behavior and grant access in browser site settings and reload. Confirm that the physical camera preview works and you can take and submit a photo.
+2. In **Wildlife Discovery**, choose **Upload photograph** and confirm that the observation has the upload source label. Then choose **Live camera capture**. Check denial behavior and grant access in browser site settings and reload. Confirm that the physical camera preview works and you can take and submit a photo.
 3. Check a photo with an easily visible supported animal and an empty scene. Verify that the animal box aligns with the visible subject and the review uses the same capture and crop. The empty scene should produce a separate whole-image suggestion when no animal is localized.
-4. On a test capture with a confidently identifiable supported animal, submit one explicit review and confirm its History, Collection and Profile entries. Restart Streamlit with the same data directory. Reopen the capture and check that its decision and reward persist.
+4. Confirm automatic acceptance and the retained source for a qualifying test photo. Review a second, pending submission and check both decisions in **History**. Restart Streamlit with the same data directory. Reopen the submissions and check that their decisions and rewards persist.
 5. Stop Streamlit and the SSH tunnel with `Ctrl+C` in their respective terminals. The forwarded health URL should become unreachable.
 
 ## Model artifacts
@@ -116,7 +116,7 @@ Discovery records EXIF capture time when usable and otherwise uses the submissio
 
 Gallery photos are processed from the upload and only the evidence and submission metadata are persisted. Retained discovery captures can be larger than the old JPEG previews. Keep the local data folder private if photos or coordinates are sensitive.
 
-Before upgrading an existing journal, stop the app and copy the entire `--data-dir` to a private backup. Keep the database, profile and retained photos together. The first launch applies the SQLite migrations transactionally. Schema v4 restores detector retries for older sessions that saved a count despite having no usable plan. Schema v5 records the source for new Discovery submissions. Older submissions display **Source not recorded**. Check **Saved submissions** and **History** after restarting. If a retained capture is missing or altered, restore its original retained PNG from backup for approval. A submission created without a saved capture can still be rejected or left pending.
+Before upgrading an existing journal, stop the app and copy the entire `--data-dir` to a private backup. Keep the database, profile and retained photos together. The first launch applies the SQLite migrations transactionally. Session schema v4 repairs detector retries and v5 records the photo source for new submissions. Session schema v6 and journal schema v4 add automatic acceptance for new real-mode discoveries. Existing pending entries still require review. Check **Saved submissions** and **History** after restarting. If a retained capture is missing or altered, restore its original retained PNG from backup for approval. A submission created without a saved capture can still be rejected or left pending.
 
 ## Regression checks
 

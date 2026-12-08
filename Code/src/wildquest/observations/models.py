@@ -202,6 +202,7 @@ class Observation:
     review_decision: Optional[ReviewDecision] = None
     review_reason: Optional[str] = None
     review_outcome: Optional[XPOutcome] = None
+    automatic_policy: Optional[str] = None
 
     @property
     def has_location(self) -> bool:

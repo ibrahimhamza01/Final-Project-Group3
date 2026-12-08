@@ -510,7 +510,7 @@ class TestIdentificationSessions(unittest.TestCase):
         self.assertEqual(provider.history(), original)
         self.assertEqual(provider.summary()["total_xp"], 100)
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
             self.assertEqual(db.execute("SELECT count(*) FROM identification_sessions").fetchone(), (0,))
 
     def test_mock_scenarios_and_real_database_remain_isolated(self):

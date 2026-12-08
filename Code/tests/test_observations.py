@@ -152,7 +152,7 @@ class PersistenceTests(unittest.TestCase):
             self.assertEqual([(row["observation_id"], row["class_id"]) for row in service.xp_history("ege")],
                              [(1, 17), (3, 0)])
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 

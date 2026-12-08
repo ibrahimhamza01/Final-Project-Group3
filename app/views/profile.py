@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-from app.components import GROUP_ICONS, nice_time, page_header, pct
+from app.components import GROUP_ICONS, MODEL_ACCEPTED_LABEL, nice_time, page_header, pct
 from app.photos import photo_path
 from app.species import SPECIES
 
@@ -21,7 +21,7 @@ def render(config, observations):
     cols[0].metric("Total XP", summary["total_xp"])
     cols[1].metric("Species", f"{summary['discovered_species']}/{summary['total_species']}")
     cols[2].metric("Observations", summary["observations"])
-    cols[3].metric("Verified", summary["verified"])
+    cols[3].metric("Accepted", summary["verified"])
     cols[4].metric("Pending review", summary["needs_review"])
     progress = summary["discovered_species"] / summary["total_species"]
     st.progress(progress, text=f"Collection {pct(progress)} complete")
@@ -45,4 +45,5 @@ def render(config, observations):
                            f"<span class='wq-sci'>{sp.scientific_name}</span>",
                            unsafe_allow_html=True)
             discovered_at = row["reviewed_at"] or row["created_at"]
-            right.caption(f"Discovered {nice_time(discovered_at)} · +{row['xp_awarded']} XP")
+            source = f" · {MODEL_ACCEPTED_LABEL}" if row.get("automatic_policy") else ""
+            right.caption(f"Discovered {nice_time(discovered_at)} · +{row['xp_awarded']} XP{source}")

@@ -141,7 +141,7 @@ class ObservationProvider:
         with self._service():
             pass
 
-    def record_event(self, event):
+    def record_event(self, event, *, photo_dir=None):
         """Record the exact persisted event and preserve request conflicts."""
         parsed = ObservationEvent.from_dict(event, len(SPECIES))
         if parsed.user_id != self.user_id:
@@ -152,10 +152,20 @@ class ObservationProvider:
                 raise RequestConflictError("New observations must come from Wildlife Discovery.")
             return existing
         from app.identification_store import IdentificationStore
+        from app.photos import load_review_photo
 
-        IdentificationStore(self)  # Install the persisted-evidence guard, including on an empty journal.
+        store = IdentificationStore(self)  # Install the persisted-evidence guard on an empty journal too.
+
+        def check_photo(observation):
+            capture = store.review_capture(self.user_id, observation.request_id, observation.id)
+            try:
+                load_review_photo(photo_dir, capture)
+            except ObservationError:
+                return False
+            return True
+
         with self._service() as service:
-            result = service.record(parsed)
+            result = service.record(parsed, check_automatic_photo=check_photo if photo_dir is not None else None)
             canonical = service.store.get_by_request_id(parsed.request_id)
             self._check_event(parsed, result.observation, canonical.id if canonical else None)
             return self._outcome(result.observation, result.outcome.value, result.xp_awarded,
@@ -237,6 +247,7 @@ class ObservationProvider:
                 "new_species": new_species, "class_id": observation.class_id, "total_xp": total_xp,
                 "verified_class_id": observation.verified_class_id,
                 "review_decision": observation.review_decision,
+                "automatic_policy": observation.automatic_policy,
                 "reason": None if xp else ZERO_XP_REASONS.get(outcome), "error": None}
 
     @staticmethod

@@ -11,7 +11,7 @@ from typing import Iterator, List, Optional, Sequence
 from .models import (DISCOVERY_REQUEST_PREFIX, Observation, ObservationEvent, ObservationError,
                      ReviewDecision, Status, XPOutcome, from_utc_text, to_utc_text)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 EFFECTIVE_CLASS = "COALESCE(verified_class_id, class_id)"
 
 SCHEMA = """
@@ -139,6 +139,48 @@ REVIEW_MIGRATION = (
        BEGIN SELECT RAISE(ABORT, 'XP ledger is append-only'); END""",
 )
 
+AUTOMATIC_ACCEPTANCE_MIGRATION = (
+    "ALTER TABLE observations ADD COLUMN automatic_policy TEXT",
+    # The application replaces this empty view with its immutable-evidence eligibility rule.
+    "CREATE VIEW observation_automatic_candidates AS SELECT NULL AS request_id, NULL AS user_id, NULL AS policy WHERE 0",
+    """CREATE TRIGGER observations_initial_automatic_state BEFORE INSERT ON observations
+       WHEN NEW.automatic_policy IS NOT NULL
+       BEGIN SELECT RAISE(ABORT, 'Automatic acceptance requires a pending observation'); END""",
+    "DROP TRIGGER observations_review_once",
+    f"""CREATE TRIGGER observations_review_once
+       BEFORE UPDATE OF status, reviewed_at, review_decision, reviewer_id, verified_class_id,
+                        review_reason, review_outcome, automatic_policy ON observations
+       WHEN OLD.status != 'NEEDS_REVIEW' OR NOT COALESCE(
+           (CASE WHEN NEW.automatic_policy IS NULL THEN
+                NEW.reviewed_at IS NOT NULL AND NEW.reviewer_id IS OLD.user_id
+                AND length(trim(NEW.reviewer_id)) BETWEEN 1 AND 256
+                AND (NEW.review_reason IS NULL OR length(trim(NEW.review_reason)) BETWEEN 1 AND 256)
+                AND ((NEW.status = 'VERIFIED' AND (
+                         (NEW.review_decision = 'APPROVE' AND NEW.verified_class_id = OLD.class_id)
+                         OR (NEW.review_decision = 'CORRECT_AND_APPROVE'
+                             AND NEW.verified_class_id != OLD.class_id AND NEW.review_reason IS NOT NULL)))
+                     OR (NEW.status = 'REJECTED' AND NEW.review_reason IS NOT NULL
+                         AND NEW.review_decision IN ('REJECT_UNSUPPORTED', 'REJECT_INVALID')))
+            ELSE
+                NEW.status = 'VERIFIED' AND NEW.verified_class_id = OLD.class_id
+                AND NEW.reviewed_at IS NULL AND NEW.reviewer_id IS NULL
+                AND NEW.review_decision IS NULL AND NEW.review_reason IS NULL
+                AND OLD.requires_verification = 1 AND OLD.request_id GLOB '{DISCOVERY_REQUEST_PREFIX}*'
+                AND EXISTS (SELECT 1 FROM observation_automatic_candidates AS candidate
+                            WHERE candidate.request_id = OLD.request_id AND candidate.user_id = OLD.user_id
+                              AND candidate.policy = NEW.automatic_policy)
+            END)
+           AND ((NEW.status = 'VERIFIED'
+                 AND NEW.review_outcome IN ('FIRST_DISCOVERY', 'NEW_ENCOUNTER', 'SAME_ENCOUNTER', 'DAILY_LIMIT_REACHED')
+                 AND (NEW.encounter_id = NEW.id OR EXISTS (
+                     SELECT 1 FROM observations AS e WHERE e.id = NEW.encounter_id
+                       AND e.status = 'VERIFIED' AND e.user_id = NEW.user_id
+                       AND COALESCE(e.verified_class_id, e.class_id) = NEW.verified_class_id)))
+                OR (NEW.status = 'REJECTED' AND NEW.review_outcome = 'REJECTED'
+                    AND NEW.verified_class_id IS NULL AND NEW.encounter_id IS NULL)), 0)
+       BEGIN SELECT RAISE(ABORT, 'A pending observation requires a complete, terminal review or model acceptance'); END""",
+)
+
 
 class ObservationStore:
     """Thin data-access layer; XP rules live in ``wildquest.gamification``."""
@@ -179,6 +221,9 @@ class ObservationStore:
                     self._db.execute(statement)
             if version < 3:
                 for statement in REVIEW_MIGRATION:
+                    self._db.execute(statement)
+            if version < 4:
+                for statement in AUTOMATIC_ACCEPTANCE_MIGRATION:
                     self._db.execute(statement)
                 self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -226,6 +271,7 @@ class ObservationStore:
             review_decision=ReviewDecision(row["review_decision"]) if row["review_decision"] else None,
             review_reason=row["review_reason"],
             review_outcome=XPOutcome(row["review_outcome"]) if row["review_outcome"] else None,
+            automatic_policy=row["automatic_policy"],
         )
 
     def insert_observation(self, event: ObservationEvent, status: Status,
@@ -265,6 +311,22 @@ class ObservationStore:
         self._db.execute("UPDATE observations SET encounter_id = ? WHERE id = ?",
                          (encounter_id, observation_id))
 
+    def automatic_policy(self, observation: Observation) -> Optional[str]:
+        row = self._db.execute(
+            "SELECT policy FROM observation_automatic_candidates WHERE request_id = ? AND user_id = ?",
+            (observation.request_id, observation.user_id),
+        ).fetchone()
+        return row["policy"] if row else None
+
+    def save_automatic_acceptance(self, observation: Observation, policy: str,
+                                  encounter_id: int, outcome: XPOutcome) -> Observation:
+        self._db.execute(
+            """UPDATE observations SET status = 'VERIFIED', verified_class_id = class_id,
+               automatic_policy = ?, encounter_id = ?, review_outcome = ? WHERE id = ?""",
+            (policy, encounter_id, outcome.value, observation.id),
+        )
+        return self.get(observation.id)
+
     def has_verified_observation(self, user_id: str, class_id: int, exclude_id: int) -> bool:
         return self._db.execute(
             f"""SELECT 1 FROM observations
@@ -300,6 +362,7 @@ class ObservationStore:
         return self._db.execute(
             f"""SELECT {EFFECTIVE_CLASS} AS species_id,
                       SUM(status = 'VERIFIED')                                AS verified,
+                      SUM(status = 'VERIFIED' AND automatic_policy IS NOT NULL) AS model_accepted,
                       SUM(status = 'NEEDS_REVIEW')                            AS pending,
                       MIN(CASE WHEN status = 'VERIFIED' THEN observed_at END) AS first_seen,
                       MAX(CASE WHEN status = 'VERIFIED' THEN observed_at END) AS last_seen,

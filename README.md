@@ -2,7 +2,7 @@
 
 WildQuest is a photo identification tool and wildlife field journal for Washington, D.C., Maryland, and Northern Virginia. It recognizes 25 selected species of birds, mammals, reptiles, and amphibians. [Species and class IDs](Code/configs/class_mapping.json)
 
-In Streamlit, Photo Identification suggests a species from an uploaded image using ConvNeXt-Small 384. Wildlife Discovery accepts an uploaded photograph or live camera capture and uses MegaDetector V6 and the adaptive V2 policy to suggest a species for each localized animal. Review shows the photo source and lets you approve, correct or reject each pending observation. Eligible verified discoveries unlock species and earn XP. [Application architecture](Code/docs/app_integration.md) · [Inference pipeline](Code/docs/inference_pipeline.md)
+In Streamlit, Photo Identification suggests a species from an uploaded image using ConvNeXt-Small 384. Wildlife Discovery accepts an uploaded photograph or live camera capture and uses MegaDetector V6 and the adaptive V2 policy to suggest a species for each localized animal. Strong single-animal results can earn XP through automatic model acceptance. Review shows the photo source and lets you approve, correct or reject each pending observation. [Discovery XP policy](Code/docs/discovery_acceptance.md) · [Application architecture](Code/docs/app_integration.md)
 
 ## Try the app
 

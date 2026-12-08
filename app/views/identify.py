@@ -25,7 +25,7 @@ DISCOVERY_INPUTS = {"camera": "Live camera capture", "upload": "Upload photograp
 def _details():
     with st.expander("Observation details (optional)"):
         keep = st.checkbox("Keep a copy for review, History and restart recovery", value=True, key="keep",
-                           help="Approval requires the saved capture. WildQuest stores it locally "
+                           help="Model acceptance and human approval require the saved photo. WildQuest stores it locally "
                                 "with photo metadata removed.")
         left, right = st.columns(2)
         latitude = left.number_input("Latitude", min_value=-90.0, max_value=90.0, value=None,
@@ -123,10 +123,13 @@ def _results(entry, image, discovery, *, key, can_retry):
                         if outcome.get("error"):
                             st.error(outcome["error"])
                         else:
-                            st.markdown(status_badge(outcome["status"]), unsafe_allow_html=True)
+                            model_accepted = outcome.get("automatic_policy") is not None
+                            st.markdown(status_badge(outcome["status"], model_accepted=model_accepted),
+                                        unsafe_allow_html=True)
                             verified = outcome["verified_class_id"]
                             if verified is not None:
-                                st.markdown(f"**Verified species · {SPECIES[verified].common_name}**")
+                                label = "Model-accepted species" if model_accepted else "Verified species"
+                                st.markdown(f"**{label} · {SPECIES[verified].common_name}**")
                             decision = outcome["review_decision"]
                             if decision:
                                 st.caption(REVIEW_LABELS[decision])
@@ -191,7 +194,7 @@ def render(config, observations, scenario, get_inference, *, discovery=False):
     experience = "discovery" if discovery else "gallery"
     discovery_source = None
     if discovery:
-        page_header("Wildlife Discovery", "Submit a wildlife photo to review each localized animal.")
+        page_header("Wildlife Discovery", "Submit a wildlife photo to identify and record localized animals.")
         discovery_source = st.radio("Photo source", list(DISCOVERY_INPUTS),
                                     format_func=DISCOVERY_INPUTS.get, horizontal=True, key="discovery_source")
         if discovery_source == "camera":
@@ -205,6 +208,10 @@ def render(config, observations, scenario, get_inference, *, discovery=False):
         latitude = longitude = None
         keep = False
     st.caption(LIMITATIONS)
+    if discovery and not config.is_mock:
+        st.caption("Strong single-animal results with a saved photo may earn XP automatically. "
+                   "The model can accept the wrong species, including when the pictured animal falls "
+                   "outside its 25 supported species. Other localized results go to Review.")
 
     if photo is None:
         st.session_state.pop(f"result:{experience}", None)
@@ -225,8 +232,6 @@ def render(config, observations, scenario, get_inference, *, discovery=False):
     if saved is None:
         left, right = st.columns([3, 2], gap="large")
         left.image(image, width="stretch")
-        if discovery:
-            right.caption("Observations stay pending and earn 0 XP until explicitly verified.")
         button = "Submit discovery" if discovery else "Identify photo"
         if not right.button(button, type="primary", key=f"submit:{experience}"):
             return

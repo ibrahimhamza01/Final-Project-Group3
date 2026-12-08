@@ -5,6 +5,7 @@ from dataclasses import asdict
 from functools import cache
 from hashlib import sha256
 
+from app.automatic_acceptance import POLICY as AUTOMATIC_ACCEPTANCE_POLICY
 from app.contracts import ResponseError, parse_prediction
 from app.identification_store import IdentificationStore
 from app.inference_compatibility import implementation_matches
@@ -180,7 +181,7 @@ def _event(session, animal):
     return dict(asdict(event), observed_at=to_utc_text(event.observed_at))
 
 
-def _record(store, observations, session, animal, new_outcomes, recording_errors):
+def _record(store, observations, session, animal, new_outcomes, recording_errors, *, photo_dir=None):
     animal_id = animal["id"]
     if animal["recording_error"] and json.loads(animal["recording_error"])["stage"] == "conflict":
         return
@@ -190,7 +191,9 @@ def _record(store, observations, session, animal, new_outcomes, recording_errors
             if animal["observation_id"] is not None:
                 return
 
-        outcome = observations.record_event(json.loads(animal["event"]))
+        event = json.loads(animal["event"])
+        outcome = (observations.record_event(event) if photo_dir is None
+                   else observations.record_event(event, photo_dir=photo_dir))
         if outcome.get("request_id") != animal["request_id"]:
             raise RequestConflictError("The journal returned a different animal's request.")
         store.mark_recorded(animal, outcome["observation_id"])
@@ -329,6 +332,7 @@ def process_v2(config, observations, get_inference, experience, *, data=None, im
             historical_scope=historical if discovery else None,
             pixel_digest=sha256(image.tobytes()).hexdigest(),
             discovery_source=discovery_source,
+            automatic_policy=AUTOMATIC_ACCEPTANCE_POLICY if discovery and not config.is_mock else None,
         )
         if legacy_ids:
             return {"legacy_ids": legacy_ids, "retry_steps": []}
@@ -440,7 +444,7 @@ def process_v2(config, observations, get_inference, experience, *, data=None, im
             for animal in animals:
                 if (animal["localized_evidence"] is not None and animal["observation_id"] is None
                         and session["retention_resolved"]):
-                    _record(store, observations, session, animal, None, recording_errors)
+                    _record(store, observations, session, animal, None, recording_errors, photo_dir=config.photo_dir)
     except StorageError as exc:
         save_error = str(exc)
 

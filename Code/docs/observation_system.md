@@ -47,7 +47,7 @@ The database file and its folder are created on first use. `outputs/` is ignored
 | `observed_at` | yes | ISO-8601 with a timezone (`Z` or `±HH:MM`); stored in UTC. More than 10 minutes in the future is rejected |
 | `latitude`, `longitude` | no | Both or neither; [-90, 90] and [-180, 180] |
 | `image_ref` | no | Free text, such as a stored image reference |
-| `requires_verification` | yes for V2 discovery | Boolean. V2 discovery requests use `true` to require explicit verification. The legacy default is `false`. |
+| `requires_verification` | yes for V2 discovery | Boolean. V2 requests use `true` to require a recorded acceptance decision. The legacy default is `false`. |
 
 Invalid events raise `ObservationError` with a message naming the field.
 
@@ -59,13 +59,13 @@ The app queues one immutable event per finalized localized animal, using its sug
 
 | Status | When | XP |
 |---|---|---|
-| `VERIFIED` | Local reviewer approved the original or a corrected species. Historical legacy records may be threshold-verified. | Eligible |
-| `NEEDS_REVIEW` | Every new discovery begins here. | None until approved |
+| `VERIFIED` | Model accepted the localized suggestion under the application rule, or a local reviewer approved the original or corrected species. Historical legacy records may be threshold-verified. | Eligible |
+| `NEEDS_REVIEW` | Every new discovery starts pending inside the record transaction. Observations that stay pending require human review. | None |
 | `REJECTED` | Reviewer marked the observation unsupported, invalid or unidentifiable. | None |
 
 `service.review(observation_id, decision, reviewer_id=..., corrected_class_id=..., reason=...)` accepts `APPROVE`, `CORRECT_AND_APPROVE`, `REJECT_UNSUPPORTED` or `REJECT_INVALID`. The reviewer ID must match the local profile that owns the observation. Corrections require a different supported class and a reason. Rejections require a reason and have an empty final species. The app supplies the retained-photo check when approving a discovery. A retry with the same reviewer, decision, species and reason returns `DUPLICATE_REQUEST` with zero newly awarded XP. Any conflicting terminal decision raises `ObservationError`.
 
-The original `class_id`, `species`, and `confidence` always describe the model prediction. `verified_class_id` and `verified_species` are populated only for verified records. Historical verified records use their original class and retain their old status, timestamp and awards. Local self-review is a journal action under a trusted profile ID. The standalone service retains the legacy confidence threshold for reproduction using an explicit legacy event in a separate journal. The app’s legacy writer can only replay existing requests.
+The original `class_id`, `species`, and `confidence` always describe the model prediction. `verified_class_id` and `verified_species` hold the accepted class. `automatic_policy` identifies model acceptance and is stored separately from the human review fields. For an automatic decision, the `created_at` timestamp records when the observation and decision committed. Historical verified records retain their old status, timestamp and awards. The standalone service retains the legacy confidence threshold for reproduction in a separate journal. [Model acceptance and correction limits](discovery_acceptance.md)
 
 ### Encounters
 
@@ -110,7 +110,7 @@ The daily cap counts positive `NEW_ENCOUNTER` awards by **server time** (UTC day
 |---|---|
 | `history(user_id, limit=50, status=None)` | Observations, newest first |
 | `pending_review(user_id)` | `NEEDS_REVIEW` observations |
-| `collection(user_id)` | All 25 species: `discovered`, `verified_observations`, `pending_review`, `encounters`, `first_seen`, `last_seen`, `best_confidence`, plus overall `discovered` / `total_species` / `progress` |
+| `collection(user_id)` | All 25 species, including accepted, model-accepted and pending counts, encounter totals and first/last seen, plus overall progress |
 | `summary(user_id)` | `total_xp`, discovered count, observation counts by status, `last_observed_at` |
 | `total_xp(user_id)`, `xp_history(user_id)` | XP total and the ledger entries behind it |
 | `get(observation_id)` | One observation (raises `ObservationNotFoundError`) |
@@ -121,7 +121,7 @@ A species counts as discovered after verification. Pending counts are grouped by
 
 ## Storage
 
-The SQLite journal uses `PRAGMA user_version`. Version 3 adds review fields and an index for effective verified species while preserving existing IDs, statuses, timestamps, encounters and awards. Triggers protect the original request, terminal reviews and ledger. The app's separate session schema also migrates to version 3 and protects committed V2 inference evidence. Both schemas apply additive migrations in SQLite write transactions.
+The SQLite journal uses `PRAGMA user_version`. Version 4 adds the automatic policy field and checks that a model decision matches the app’s eligible evidence. App session schema v6 pins the policy on new real Discovery submissions and leaves earlier submissions under manual review. Both schemas migrate in SQLite write transactions and retain historical IDs, statuses, timestamps, encounters and awards. Triggers protect the original request, terminal decisions and ledger.
 
 | Table | Contents |
 |---|---|

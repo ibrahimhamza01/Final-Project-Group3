@@ -33,9 +33,10 @@ def _card(entry):
             st.markdown(f"{GROUP_ICONS.get(sp.group, '')} <span class='wq-species'>"
                         f"{sp.common_name}</span><br><span class='wq-sci'>{sp.scientific_name}"
                         "</span>", unsafe_allow_html=True)
+            accepted = f" · {entry['model_accepted']} model accepted" if entry["model_accepted"] else ""
             st.caption(f"First seen {nice_time(entry['first_seen'])}  \n"
-                       f"{entry['verified_observations']} verified in {entry['encounters']} "
-                       f"encounter{'s' if entry['encounters'] != 1 else ''}")
+                       f"{entry['verified_observations']} accepted in {entry['encounters']} "
+                       f"encounter{'s' if entry['encounters'] != 1 else ''}{accepted}")
         else:
             st.markdown(f"🔒 <span class='wq-species wq-locked'>{sp.common_name}</span><br>"
                         f"<span class='wq-sci'>{sp.scientific_name}</span>",
@@ -53,7 +54,7 @@ def render(observations):
     cols[0].metric("Species discovered",
                    f"{collection['discovered']}/{collection['total_species']}")
     cols[1].metric("Total XP", summary["total_xp"])
-    cols[2].metric("Verified observations", summary["verified"])
+    cols[2].metric("Accepted observations", summary["verified"])
     cols[3].metric("Awaiting review", summary["needs_review"])
     st.progress(collection["progress"])
 

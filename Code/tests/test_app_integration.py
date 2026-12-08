@@ -690,7 +690,7 @@ class TestUiStates(unittest.TestCase):
             self.assertNotIn("Pending verification", text)
             self.assertIn("+100 XP", text)
             history = self.app(page="History").dataframe[0].value
-            self.assertEqual(history["Verified species"][0], "Mallard")
+            self.assertEqual(history["Accepted species"][0], "Mallard")
             self.assertEqual(history["Model suggestion"][0], "Raccoon")
             self.assertEqual(history["Reason"][0], "Bill and plumage")
             self.assertEqual(history["XP"][0], 100)
@@ -771,7 +771,15 @@ class TestUiStates(unittest.TestCase):
             load.assert_called_once()
             detect.assert_called_once()
         self.assertEqual(classifier.predict_probabilities.call_count, 3)
-        self.assertIn("Pending verification", self.text(at.markdown))
+        self.assertIn("Model accepted", self.text(at.markdown))
+        self.assertIn("+100 XP", self.text(at.markdown))
+        history = self.app(env, page="History").dataframe[0].value
+        self.assertEqual(history["Status"][0], "Model accepted")
+        self.assertIsNone(history["Reviewer"][0])
+        self.assertEqual(self.app(env, page="Collection").metric[0].value, "1/25")
+        profile = self.app(env, page="Profile")
+        self.assertEqual(profile.metric[0].value, "100")
+        self.assertIn("Model accepted", self.text(profile.caption))
 
     def test_discovery_upload_runs_real_adaptive_provider_and_can_be_reviewed(self):
         from wildquest.detection import Detection
@@ -787,7 +795,7 @@ class TestUiStates(unittest.TestCase):
         with (patch.dict(os.environ, env),
               patch("app.providers.inference.load_app_classifier", return_value=classifier),
               patch("app.providers.inference.DetectorResource.detect",
-                    return_value=[(4, Detection("animal", .923456, (5, 6, 43, 41)))]) as detect):
+                    return_value=[(4, Detection("animal", .823456, (5, 6, 43, 41)))]) as detect):
             at = self.app(env, page="Wildlife Discovery")
             at.radio(key="discovery_source").set_value("upload").run()
             self.assertFalse(at.camera_input)
@@ -802,7 +810,7 @@ class TestUiStates(unittest.TestCase):
             self.assertEqual(animal["evidence"]["source"], "fusion")
             self.assertEqual(animal["outcome"]["status"], "NEEDS_REVIEW")
             self.assertEqual(animal["outcome"]["xp_awarded"], 0)
-            self.assertIn("Animal detector confidence 92.35%", self.text(at.caption))
+            self.assertIn("Animal detector confidence 82.35%", self.text(at.caption))
             self.assertIn("<0.01%", at.table[0].value["Confidence"].tolist())
 
             reviewer = self.app(env, page="Review")
@@ -812,7 +820,7 @@ class TestUiStates(unittest.TestCase):
             self.assertIn("+100 XP", self.text(reviewer.success))
             row = self.app(env, page="History").dataframe[0].value.iloc[0]
             self.assertEqual(row["Photo source"], "Uploaded photograph")
-            self.assertEqual(row["Verified species"], "Raccoon")
+            self.assertEqual(row["Accepted species"], "Raccoon")
             self.assertEqual(row["XP"], 100)
 
     def test_real_mode_without_classifier_explains_setup(self):

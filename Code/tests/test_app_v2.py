@@ -9,6 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from threading import Barrier, Event, Lock
 from unittest.mock import Mock, patch
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from app.config import AppConfig
+from app.automatic_acceptance import POLICY
 from app.identification_sessions import process_v2, read_v2
 from app.identification_store import IdentificationStore, SCHEMA as SESSION_V1
 from app.inference_compatibility import STAGE_4_IMPLEMENTATION
@@ -93,8 +95,14 @@ class V2Sessions(unittest.TestCase):
 
     def use_pre_source_schema(self, store, version):
         with store.connection(write=True) as db:
-            db.execute("DROP TRIGGER identification_discovery_source_immutable")
-            db.execute("ALTER TABLE identification_sessions DROP COLUMN discovery_source")
+            db.execute("DROP VIEW observation_automatic_candidates")
+            db.execute("CREATE VIEW observation_automatic_candidates AS "
+                       "SELECT NULL AS request_id, NULL AS user_id, NULL AS policy WHERE 0")
+            db.execute("DROP TRIGGER identification_automatic_policy_immutable")
+            db.execute("ALTER TABLE identification_sessions DROP COLUMN automatic_policy")
+            if version < 5:
+                db.execute("DROP TRIGGER identification_discovery_source_immutable")
+                db.execute("ALTER TABLE identification_sessions DROP COLUMN discovery_source")
             db.execute("UPDATE identification_schema SET version = ?", (version,))
 
     def test_gallery_has_no_detector_dependency_and_does_not_block_discovery(self):
@@ -146,6 +154,7 @@ class V2Sessions(unittest.TestCase):
                                    (alternate, first["submission_id"]))
 
     def test_v4_unfinished_discovery_can_resume_with_unrecorded_source(self):
+        self.classifier.predict_probabilities.side_effect = lambda _: scores(17, .999)
         self.detector.detect.side_effect = [RuntimeError("detector interrupted"), DETECTIONS[:1]]
         with (patch("app.identification_sessions.INFERENCE_IMPLEMENTATION", STAGE_4_IMPLEMENTATION),
               patch("app.providers.inference.INFERENCE_IMPLEMENTATION", STAGE_4_IMPLEMENTATION)):
@@ -161,6 +170,120 @@ class V2Sessions(unittest.TestCase):
         self.assertEqual(reopened["provenance"], original["provenance"])
         self.assertEqual(reopened["whole"], original["whole"])
         self.assert_pending(1)
+
+    def test_model_accepted_upload_and_camera_keep_origin_award_and_immutable_prediction(self):
+        self.classifier.predict_probabilities.side_effect = lambda _: scores(17, .999)
+        for source in ("upload", "camera"):
+            with self.subTest(source=source):
+                self.observations = self.journal(user=source)
+                first = self.submit(keep_photo=True, discovery_source=source)
+                saved, = first["animals"]
+                outcome = saved["outcome"]
+                self.assertEqual(first["discovery_source"], source)
+                self.assertEqual((outcome["status"], outcome["automatic_policy"], outcome["xp_awarded"]),
+                                 ("VERIFIED", POLICY, 100))
+                row, = self.observations.history()
+                self.assertEqual(row["verified_class_id"], row["class_id"])
+                self.assertIsNone(row["reviewer_id"])
+                self.assertIsNone(row["reviewed_at"])
+                self.assertIsNone(row["review_decision"])
+                with self.assertRaisesRegex(ObservationError, "already VERIFIED"):
+                    self.observations.review(row["id"], ReviewDecision.CORRECT_AND_APPROVE,
+                                             self.config.photo_dir, corrected_class_id=0, reason="Different species")
+                repeated = self.submit(keep_photo=True, discovery_source=source)
+                self.assertEqual(repeated["animals"][0]["request_id"], saved["request_id"])
+                self.assertEqual(self.observations.history(), [row])
+                self.assertEqual(self.observations.summary()["total_xp"], 100)
+                self.assertEqual(self.observations.collection()["species"][17]["model_accepted"], 1)
+                store = IdentificationStore(self.observations)
+                for sql in ("UPDATE observations SET verified_class_id = 0 WHERE id = ?",
+                            "UPDATE observations SET automatic_policy = NULL WHERE id = ?",
+                            "UPDATE xp_awards SET points = 1 WHERE observation_id = ?"):
+                    with self.assertRaises(StorageError):
+                        with store.connection(write=True) as db:
+                            db.execute(sql, (row["id"],))
+
+    def test_model_acceptance_requires_strong_agreeing_single_animal_and_original_photo(self):
+        strong, weak = scores(17, .999), scores(17, .85)
+        weak_detection = [(12, Detection("animal", .849, (10, 10, 40, 40)))]
+        cases = (
+            ("weak-detector", weak_detection, [strong, strong], True, 1),
+            ("weak-fusion", DETECTIONS[:1], [strong, scores(17, .62)], True, 1),
+            ("weak-whole", DETECTIONS[:1], [weak, strong], True, 1),
+            ("disagreement", DETECTIONS[:1], [strong, scores(0, .999)], True, 1),
+            ("multi", DETECTIONS, [strong, strong, strong], True, 2),
+            ("no-animal", [], [strong], True, 0),
+            ("no-retention", DETECTIONS[:1], [strong, strong], False, 1),
+            ("partial-plan", [*DETECTIONS[:1], *INVALID_DETECTIONS], [strong, strong], True, 1),
+        )
+        for user, detections, predictions, keep, count in cases:
+            with self.subTest(case=user):
+                self.observations = self.journal(user=user)
+                self.detector.detect.return_value = detections
+                self.classifier.predict_probabilities.side_effect = predictions
+                self.submit(keep_photo=keep)
+                self.assert_pending(count)
+
+    def test_model_acceptance_without_valid_retained_photograph_stays_pending(self):
+        self.classifier.predict_probabilities.side_effect = lambda _: scores(17, .999)
+        with patch("app.identification_sessions.save_photo", return_value=f"{'e' * 64}.png"):
+            entry = self.submit(keep_photo=True)
+        self.assertTrue(entry["image_ref"])
+        self.assert_pending(1)
+
+    def test_automatic_award_failure_rolls_back_observation_and_can_retry(self):
+        self.classifier.predict_probabilities.side_effect = lambda _: scores(17, .999)
+        with patch("wildquest.observations.store.ObservationStore.insert_award",
+                   side_effect=sqlite3.OperationalError("write interrupted")):
+            failed = self.submit(keep_photo=True)
+        self.assert_pending(0)
+        self.assertIn("saving the submission", failed["retry_steps"])
+        recovered = self.submit(keep_photo=True)
+        self.assertEqual(recovered["animals"][0]["outcome"]["xp_awarded"], 100)
+        self.assertEqual(self.observations.summary()["total_xp"], 100)
+        self.assertEqual(len(self.observations.history()), 1)
+
+    def test_concurrent_automatic_submissions_publish_one_award(self):
+        self.classifier.predict_probabilities.side_effect = lambda _: scores(17, .999)
+        ready = Barrier(2, timeout=5)
+
+        def submit(source):
+            ready.wait()
+            return self.submit(keep_photo=True, discovery_source=source)
+
+        with ThreadPoolExecutor(2) as workers:
+            results = list(workers.map(submit, ("upload", "camera")))
+        self.assertEqual(results[0]["submission_id"], results[1]["submission_id"])
+        self.assertEqual(results[0]["discovery_source"], results[1]["discovery_source"])
+        self.assertEqual(len(self.observations.history()), 1)
+        self.assertEqual(self.observations.summary()["total_xp"], 100)
+
+    def test_database_rejects_automatic_transition_without_eligible_evidence(self):
+        result = self.submit(keep_photo=True)
+        oid = result["animals"][0]["outcome"]["observation_id"]
+        store = IdentificationStore(self.observations)
+        with self.assertRaisesRegex(StorageError, "terminal review or model acceptance"):
+            with store.connection(write=True) as db:
+                db.execute("""UPDATE observations SET status = 'VERIFIED', verified_class_id = class_id,
+                              encounter_id = id, review_outcome = 'FIRST_DISCOVERY', automatic_policy = ?
+                              WHERE id = ?""", (POLICY, oid))
+        self.assert_pending(1)
+
+    def test_automatic_rewards_share_encounter_and_utc_daily_limits(self):
+        self.classifier.predict_probabilities.side_effect = lambda _: scores(17, .999)
+        start = utc_now() - timedelta(days=10)
+        source = self.data
+        expected = ["FIRST_DISCOVERY", "SAME_ENCOUNTER", "NEW_ENCOUNTER", "NEW_ENCOUNTER",
+                    "NEW_ENCOUNTER", "DAILY_LIMIT_REACHED"]
+        for index, (hours, outcome) in enumerate(zip((0, 1, 12, 24, 36, 48), expected, strict=True)):
+            self.data = source + bytes([index])
+            with patch("app.identification_sessions.capture_time", return_value=start + timedelta(hours=hours)):
+                entry = self.submit(keep_photo=True)
+            actual = entry["animals"][0]["outcome"]
+            self.assertEqual(actual["outcome"], outcome)
+            self.assertEqual(actual["automatic_policy"], POLICY)
+        self.assertEqual(self.observations.summary()["total_xp"], 130)
+        self.assertEqual(self.observations.collection()["species"][17]["encounters"], 5)
 
     def test_exact_cli_math_and_persisted_coordinates_for_all_routes(self):
         for count in range(3):
@@ -295,9 +418,11 @@ class V2Sessions(unittest.TestCase):
         self.observations = self.journal()
         store = IdentificationStore(self.observations)
         after, _ = store.snapshot(failed["submission_id"])
-        self.assertEqual(dict(after), {**dict(before), "accepted_detections": None})
-        self.assertEqual([store.snapshot(result["submission_id"]) for result in (empty, committed)],
-                         successful_plans)
+        self.assertEqual(dict(after), {**dict(before), "accepted_detections": None, "automatic_policy": None})
+        for result, (old_session, old_animals) in zip((empty, committed), successful_plans, strict=True):
+            new_session, new_animals = store.snapshot(result["submission_id"])
+            self.assertEqual(dict(new_session), {**dict(old_session), "automatic_policy": None})
+            self.assertEqual(new_animals, old_animals)
         with self.assertRaisesRegex(StorageError, "immutable"):
             with store.connection(write=True) as db:
                 db.execute("UPDATE identification_sessions SET accepted_detections = NULL WHERE id = ?",
@@ -586,8 +711,8 @@ class V2Sessions(unittest.TestCase):
                        submission_id="prior", data=self.data, image=self.image)
         self.detector_resource.assert_not_called()
         with closing(sqlite3.connect(self.config.db_path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
-            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (5,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
+            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (6,))
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
 
