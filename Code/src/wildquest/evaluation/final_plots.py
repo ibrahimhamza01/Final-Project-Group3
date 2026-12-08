@@ -237,3 +237,57 @@ def comparison_figures(output_dir, comparison: dict) -> list[str]:
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2, frameon=False)
     _save(fig, output_dir / "comparison_per_class_f1.png")
     return ["comparison_overall.png", "comparison_per_class_f1.png"]
+
+
+def reliability_chart(path, bins, ece, split_label):
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(6.4, 5))
+    ax.plot([0, 1], [0, 1], "--", color="#999999", label="Perfect calibration")
+    occupied = [b for b in bins if b["count"]]
+    if occupied:
+        peak = max(b["count"] for b in occupied)
+        ax.scatter([b["mean_confidence"] for b in occupied], [b["observed_accuracy"] for b in occupied],
+                   s=[20 + 180 * b["count"] / peak for b in occupied], color=COLORS["first"],
+                   alpha=0.8, label=f"Occupied bins (ECE {ece:.4f})")
+    else:
+        ax.text(0.5, 0.3, "No selected predictions", ha="center")
+    ax.set(xlim=(0, 1.02), ylim=(0, 1.02), xlabel="Mean calibrated Top-1 confidence",
+           ylabel="Observed Top-1 accuracy", title=f"Top-label reliability · {split_label}")
+    ax.legend(loc="upper left", frameon=False)
+    _save(fig, path)
+
+
+def v2_failure_chart(path, stages, split_label):
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(7.0, 3.6))
+    if stages:
+        bars = ax.barh([s["stage"] for s in stages], [s["images"] for s in stages], color=COLORS["first"])
+        ax.bar_label(bars, padding=4)
+        ax.set_xlim(0, max(s["images"] for s in stages) * 1.15)
+    else:
+        ax.text(0.5, 0.5, "No stage errors", transform=ax.transAxes, ha="center")
+        ax.set_yticks([])
+    ax.set(xlabel="Attempted images with at least one error at the stage",
+           title=f"Stage failures · {split_label}")
+    _save(fig, path)
+
+
+def v2_confusion_chart(path, matrix, species, extra_columns, split_label, labels):
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(11, 8.5))
+    counts = [list(row) + list(extra) for row, extra in zip(matrix, zip(*extra_columns), strict=True)]
+    shares = [[n / sum(row) if sum(row) else 0 for n in row] for row in counts]
+    chart = ax.imshow(shares, vmin=0, vmax=1, cmap="Blues", aspect="auto")
+    fig.colorbar(chart, ax=ax, label="Share of true-class support")
+    for i, row in enumerate(counts):
+        for j, count in enumerate(row):
+            if count:
+                ax.text(j, i, str(count), ha="center", va="center", fontsize=6,
+                        color="white" if shares[i][j] > .6 else "#202020")
+    ax.set_yticks(range(len(species)), species, fontsize=8, fontstyle="italic")
+    ax.set_xticks(range(len(counts[0])), [*(f"{i:02d}" for i in range(len(species))), *labels],
+                  rotation=55, fontsize=7)
+    title = "Abstention-aware" if len(labels) == 2 else "Raw all-attempt"
+    ax.set(xlabel="Predicted class ID or outcome", ylabel="True species",
+           title=f"{title} confusion matrix · {split_label}")
+    _save(fig, path)

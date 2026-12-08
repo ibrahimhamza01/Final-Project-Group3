@@ -1,0 +1,13 @@
+{
+  "run_id": "v2-adaptive-formal-v1",
+  "final_model_selected": false,
+  "checkpoint": "outputs/classifier_experiments/convnext_small_384_v1/best.pt",
+  "checkpoint_sha256": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+  "mode": "v2_adaptive",
+  "frozen_protocol": null,
+  "device": "cuda:0",
+  "batch_size": 1,
+  "num_workers": 0,
+  "bootstrap_resamples": 2000,
+  "seed": 42
+}

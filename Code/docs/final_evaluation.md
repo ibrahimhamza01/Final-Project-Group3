@@ -1,10 +1,137 @@
-# Final Held-Out Model Evaluation (Issue #21)
+# Formal WildQuest evaluation
 
-The framework evaluates WildQuest's classifier on the frozen validation split and is ready to run the General and DMV test protocols once the team selects and freezes the final model. The shipped configuration is unfrozen. Development uses validation images, synthetic fixtures, or imported prediction records. Held-out results are reserved for reporting after model and threshold selection.
+Stage 5A extends the Issue #21 runner with two production modes for Issue #31. The legacy `classifier` and `pipeline` modes remain available for EfficientNet-B0 reproduction. The two V2 protocol candidates are unapproved. Both held-out populations remain reserved for team-authorized execution. [Issue #21](https://github.com/ibrahimhamza01/WildQuest/issues/21) · [Issue #31](https://github.com/ibrahimhamza01/WildQuest/issues/31)
 
-The current formal modes are the legacy standalone classifier and crop
-pipeline. V2 validation is available separately on the development split.
-[Stage 5 handoff for formal ConvNeXt evaluation](stage4_readiness.md#stage-5-handoff)
+## Production V2 modes
+
+| Mode | Protocol candidate | Inference |
+|---|---|---|
+| `v2_standalone` | `Code/configs/final_evaluation_v2_standalone_v1.json` | ConvNeXt-Small 384 on the complete oriented photo. No detector initialization or detector call. |
+| `v2_adaptive` | `Code/configs/final_evaluation_v2_adaptive_v1.json` | Live MegaDetector V6 MDV6-yolov10-e and the production ConvNeXt adaptive pipeline. |
+
+Both modes call the shared verified model loader and adaptive inference package. They use the same 25 class IDs and classifier checkpoint, SHA-256 `110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f`. The classifier receives EXIF-oriented RGB, bicubic shorter-edge resize to 439, a center crop to 384 × 384, and ImageNet normalization. Standalone uses temperature `0.85`, confidence floor `0.7624612054683995`, and minimum margin `0`. Adaptive uses detector floor `0.20`, padding `0.15`, equal-weight fusion of the raw full-image and crop vectors, and temperatures `0.85` full, `1.00` crop, and `0.75` fusion. Its confidence floor is `0.6085495976827207`, its minimum margin is `0`, and the minimum padded crop side for acceptance is 16 pixels. The floors are inclusive, and calibration is applied once. The candidates pin the exact authoritative policy file and the corresponding production configurations. The evaluator has no threshold overrides for V2. [Selected policies](../experiments/classifier_improvement/results/selected_policies.json) · [Production identification config](../configs/identification_v2.json) · [Production adaptive config](../configs/inference_v2.json)
+
+### Image-label evidence selection
+
+The evaluator calls `live_v2.select_image_evidence` before scoring. The rule selects usable localized evidence when exactly one animal detection was accepted. Otherwise it selects whole-image evidence if available. Accepted detection count comes from the detector response before crop/classifier failures, so losing crops can never turn a multi-animal request into the single-animal route.
+
+| Outcome | Evidence used for image-label scoring |
+|---|---|
+| Zero accepted detections | Whole-image evidence when available. |
+| One detection and successful full and crop classification | Localized fusion, including an abstained fusion. |
+| One detection, missing whole-image evidence, successful crop | Localized crop-only evidence. |
+| One detection, missing localized evidence | Whole-image evidence when available. |
+| Multiple detections | Whole-image evidence when available, even if only one crop succeeds or all crops fail. Without whole-image evidence the image-level outcome is unavailable. |
+| Detector fails before returning a count | Whole-image evidence when available. The detector error is retained. |
+| Malformed classifier output, unreadable input, or no evidence on the required route | Unavailable, unless the rule's surviving route supplies evidence. Record stage errors and any surviving evidence. |
+
+An abstention keeps its raw recognition ranking, full calibrated vector and review reasons. Here “raw” refers to recognition before applying the acceptance decision. Temperatures still apply to those probabilities, and raw confidence before calibration is exported separately. Selection never receives a species label and never chooses a crop by confidence, correctness or agreement with the label. The image-level focus supports the existing independently verified methodology. Gameplay XP and observation eligibility follow a separate policy and never enter the scientific acceptance calculation. [Stage 4 parity](stage4_readiness.md#fresh-validation-and-parity) · [Discovery rewards policy](discovery_acceptance.md)
+
+### Metrics and uncertainty
+
+Primary recognition uses the complete attempted population. Raw conditional scores and calibration are also shown with their prediction denominator.
+
+| Output | Denominator and handling |
+|---|---|
+| Raw Top-1 / Top-3 | Production rank hit over all attempts. Abstentions retain the rank, and no selected prediction contributes zero hits. Conditional versions divide by available selected predictions. |
+| Abstention-aware Top-1 / Top-3 | Accepted selected rank hit over all attempts. Abstentions and unavailable predictions contribute zero hits. |
+| Precision / recall / F1 | Precision uses emitted predictions for a class, recall uses true-class support, and F1 is their harmonic mean. Undefined class ratios are zero. For raw all-attempt results, missing predictions add one false negative to their true class. The gated results also treat replaced abstentions as false negatives with no predicted species. |
+| Macro / weighted F1 | Macro averages the 25 frozen class scores equally. Weighted F1 uses true-class support weights. Conditional per-class metrics and F1 restrict support to available predictions. |
+| Wildlife groups | Recognition and operating rates condition on the true group. Group macro F1 averages the F1s of species in that group from the global matrix, retaining false positives from other groups. |
+| Confusion | Conditional rows use available predictions. Raw all-attempt rows add an unavailable column. Gated rows add unavailable and abstained columns. Counts and row shares retain the corresponding true-class denominators. |
+| Accepted accuracy and coverage | Top-1 accuracy divides by accepted selected predictions. Coverage divides accepted selected predictions by all attempts. Accepted Top-3 uses the same selected denominator. With zero accepted predictions, accepted accuracy is undefined. |
+| Localization and detection coverage | At least one usable localized evidence record, or at least one accepted detector output, respectively, divided by all attempts. Localization includes localized abstentions and crops that the image-level rule did not select. Both are inapplicable to standalone. |
+| ECE and reliability | Over available selected predictions, including abstentions. Use 15 equal-width confidence bins, left-closed and right-open except the last includes 1. Plot mean Top-1 confidence against observed Top-1 accuracy, and weight the absolute bin gaps by bin count divided by the available total. Empty bins contribute zero. |
+| Negative log-likelihood | Mean `-ln(max(p(true class), 1e-12))` over available selections, including abstentions. ECE and NLL are undefined if no predictions are available. A failure has no probability vector to score. |
+| Confidence distribution | Calibrated Top-1 confidence for available selections, with correct/incorrect counts in 20 equal-width display bins. The evidence records acceptance separately. |
+| Per-image latency | All attempts, measured from image decode through synchronized inference. Excludes integrity reads and hashes, model initialization outside the request, and serialization. The first request is included and identified separately. The detector can initialize its inference session lazily during that request. |
+| Runtime failures and partial failures | At least one recorded stage error, or at least one stage error plus returned evidence, respectively, divided by all attempts. A partial failure can still leave the required image-level route unavailable. Stage event totals can exceed affected-image totals. |
+
+The legacy image-IID percentile bootstrap can underestimate uncertainty when several photos belong to an iNaturalist observation. V2 reports image-weighted, non-stratified observation-cluster percentile intervals for raw all-attempt Top-1 and macro F1. Each draw resamples the observed number of observation clusters with replacement, retaining every photo in each drawn cluster. Missing observation IDs become singleton clusters and are counted in the audit. The candidate fixes 2,000 draws, seed 42, and linear 2.5th and 97.5th percentiles. In paired comparisons the same clusters are drawn for both modes. The two regional comparisons use independent draws only when the observation IDs are disjoint. The tool still reports regional point differences if the populations share an observation.
+
+The intervals describe an assumed observation-level sampling process. They cannot adjust for correlations among observations from the same observer, place, time or encounter, observation-ID errors, dataset curation, or model and threshold selection on development data. The 2,500-image validation population was used in development and selection and provides a reproducibility check. The General and DMV comparison is descriptive and does not identify the effect of geography. The closed-set labeled dataset has no object labels or representative unsupported-species and empty-scene population. It cannot establish object-level detector precision, recall, species accuracy, mAP or open-set risk.
+
+### Development execution and archive parity
+
+Use the repository root and the A10G runtime described in the [Stage 4 readiness report](stage4_readiness.md). These commands use only generated fixtures or the frozen validation split. Use new development run IDs for a repeat.
+
+```bash
+python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --synthetic-demo --run-id stage5a-fixtures-standalone
+python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_adaptive_v1.json --synthetic-demo --run-id stage5a-fixtures-adaptive
+OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --split val --run-id stage5a-val-standalone
+OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_adaptive_v1.json --split val --run-id stage5a-val-adaptive
+python Code/scripts/verify_final_v2_validation.py --standalone outputs/final_evaluation/stage5a-val-standalone/val --adaptive outputs/final_evaluation/stage5a-val-adaptive/val --output outputs/final_evaluation/stage5a-validation-parity.json
+python -m unittest discover -s Code/tests -v
+```
+
+The parity command checks the SHA-256 of each Stage 4 reference export and reconciles photo IDs and truth labels. It checks full-image, localized and selected evidence, all probability vectors, ranking, decisions, detector IDs and boxes, padded crops, call counts and stage errors. It excludes latency from numerical parity because the Stage 4 benchmark warmed up the models and measured a different request sequence.
+
+### Stage 5A validation results
+
+Each A10G run verified all 2,500 frozen validation images and returned selected evidence for every image. Standalone issued 2,500 classifier calls and zero detector calls. Adaptive issued 5,472 classifier calls and 2,500 live detector calls. Both runs recorded zero inference-stage errors, and each validation photo had a distinct observation UUID.
+
+| Metric | Standalone | Adaptive |
+|---|---:|---:|
+| Raw Top-1 | 93.00% | 92.88% |
+| Raw Top-3 | 97.04% | 97.24% |
+| Raw macro F1 | 0.9299 | 0.9288 |
+| Abstention-aware Top-1 | 91.44% | 88.52% |
+| Abstention-aware Top-3 | 94.04% | 91.28% |
+| Accepted accuracy | 95.41% | 95.31% |
+| Acceptance coverage | 95.84% | 92.88% |
+| Localization coverage | Inapplicable | 80.76% |
+| Expected calibration error | 0.0291 | 0.0241 |
+| Negative log-likelihood | 0.3430 | 0.3517 |
+| P95 request latency | 32.57 ms | 469.83 ms |
+
+The adaptive run used the production PNG preparation path, where SPARROW-Engine reported a successful CPU decode fallback. The ONNX input and output are float32. Backend kernel precision depends on the detector runtime. The classifier used PyTorch float32 without autocast, with cuDNN TF32 enabled and CUDA matmul precision set to `highest`. Run metadata records the package and driver versions and the SHA-256 of the protocol and production configuration inputs.
+
+The archived Stage 5A run IDs are `stage5a-a10g-standalone-final-20261208` and `stage5a-a10g-adaptive-20261208`. `outputs/final_evaluation/stage5a-validation-parity-20261208.json` records zero mismatches and a maximum absolute probability difference of zero for both modes. The development matched comparison records that the run source snapshots differ because evaluator integrity and reporting code was updated between the two starts. Both runs independently matched the verified Stage 4 evidence exactly. The approval freeze requires matching snapshots from the reviewed source and runtime.
+
+All 467 regression tests passed on the A10G. Clean CPU passed 466 tests and skipped the CUDA-only parity test. The CPU and GPU environment profiles, dependency checks, repository integrity checks, Python syntax and JSON configuration checks passed. Synthetic fixtures exercised both production routing entry points and formal safeguards, including all-failure accounting and regional and paired comparisons on mock formal populations.
+
+| Verified input | SHA-256 |
+|---|---|
+| Classifier provenance | `b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443` |
+| MegaDetector ONNX | `9a9f22b85046496fb3b8cdb9b8ad27a4485bf6daf1f43de7fb10f9b44e702c13` |
+| MegaDetector bundle manifest | `56ecf2dc6f43442d8710ea4d3d4b239b3032373fe6b85298a5befede3bb207fe` |
+| MegaDetector labels | `71bd370ed7edc514c5acfc2fc352363b17585fe6ea7934a32f8933776ba94171` |
+| Frozen dataset manifest | `077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9` |
+| Frozen class mapping | `61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a` |
+
+### Team freeze and four future execution commands
+
+1. Review the candidate code and complete validation runs. Use the exact released code and environment for the final validation snapshots. Verify the candidate's artifact hashes and configuration values. Validation-only run IDs can be supplied on the command line.
+2. After team approval, copy each validated run's `evaluation_protocol` object into the corresponding versioned config as `frozen_protocol` and set `final_model_selected` to `true`. These two fields are intentionally unset for Stage 5A. Record the approved Git revision and both exact config-file SHA-256 digests along with the approval. Keep the `v2-standalone-formal-v1` and `v2-adaptive-formal-v1` run ID bases for the commands below. The source-code hashes in the snapshot let the team distinguish a dirty validation checkout from the exact released scientific implementation.
+3. Each future invocation requires its own explicit split confirmation. It must use the approved runtime, canonical output root and complete population, with scientific settings from the frozen config. Each selection is preflighted and each image is hashed again immediately before decoding those bytes. The code binds the manifest and mapping hashes to the selected model and verifies checkpoint provenance and the detector manifest, labels and ONNX graph through the production loaders.
+4. The runner appends the split to the configured V2 run ID and reserves the result directory exclusively. A retry uses a separately authorized new ID. Preserve failed and interrupted results. Confirm the integrity report, complete reconciled outcome counts, report hashes, and completed state before comparative reporting.
+
+The following four commands are for a separately authorized held-out run after the freeze. The directory layout is `outputs/final_evaluation/<mode-run-id>-<split>/<split>/`.
+
+```bash
+OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --split test --confirm-held-out test
+OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_adaptive_v1.json --split test --confirm-held-out test
+OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --split dmv_test --confirm-held-out dmv_test
+OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_adaptive_v1.json --split dmv_test --confirm-held-out dmv_test
+```
+
+These read completed result artifacts to generate comparison tables, plots and failure-stage summaries. General and DMV are reported independently. Matched comparisons require identical sample inventories, and differences are adaptive minus standalone.
+
+```bash
+base=outputs/final_evaluation
+python Code/scripts/compare_final_evaluations.py --general "$base/v2-standalone-formal-v1-test/test" --dmv "$base/v2-standalone-formal-v1-dmv_test/dmv_test" --output-dir "$base/v2-standalone-regional-v1"
+python Code/scripts/compare_final_evaluations.py --general "$base/v2-adaptive-formal-v1-test/test" --dmv "$base/v2-adaptive-formal-v1-dmv_test/dmv_test" --output-dir "$base/v2-adaptive-regional-v1"
+python Code/scripts/compare_final_evaluations.py --standalone "$base/v2-standalone-formal-v1-test/test" --adaptive "$base/v2-adaptive-formal-v1-test/test" --output-dir "$base/v2-general-matched-v1"
+python Code/scripts/compare_final_evaluations.py --standalone "$base/v2-standalone-formal-v1-dmv_test/dmv_test" --adaptive "$base/v2-adaptive-formal-v1-dmv_test/dmv_test" --output-dir "$base/v2-dmv-matched-v1"
+```
+
+### V2 artifacts
+
+The V2 runs produce the Issue #21 inventory, prediction and failure CSVs, summary, evidence-free comparison plots and per-class reports. `evidence.jsonl` has one row per attempt, including unavailable predictions. It includes the true label and sample provenance join keys, the selected evidence and its source, raw confidence, temperature, review reasons, all available whole-image and localized evidence, call counts and per-stage errors. It preserves original detector indices in the SPARROW result list and accepted boxes in oriented half-open pixel coordinates after the production adapter clips them. Planned padded crops remain available for failed crop classifications. Unplannable detector records yield stage errors when the production pipeline flags them. Every selected probability vector in `predictions.csv` is a round-trip decimal export in frozen class order, with the production Top-3 order and the decision flag. An unavailable image appears in the inventory, JSONL and failed-samples CSV.
+
+The gated and raw all-attempt confusion tables and plots show explicit unavailable outcomes. See also `abstention_aware_per_class.csv`, `reliability_bins.csv`, `reliability.png`, `wildlife_groups.csv`, `runtime_errors_by_stage.csv`, `runtime_failures.png`, `mistakes.csv` and `high_confidence_errors.csv`. The run metadata stores the approved/observed configuration, artifact and source hashes, code revision/dirty flag, hardware, device, software and numerical settings. It also hashes the completed output artifacts. `RUN_INCOMPLETE.txt` and the running state are written before evaluation. A caught signal or exception records a terminal marker. A hard kill leaves an incomplete state that comparison rejects. Comparisons rejoin evidence, predictions and failures to the selected inventory and verify artifact hashes without opening the source photos.
+
+## Legacy Issue #21 workflow
 
 ## Setup
 
@@ -182,8 +309,6 @@ In development, `--mode pipeline` runs MegaDetector followed by the legacy crop 
 `primary_detection_index` is the zero-based position in the detection list returned to the pipeline, when that position is available. `primary_classified_index` is the position among successful crop predictions. Pipeline exports include the actual three class IDs and their corresponding probabilities. The legacy classifier on this branch supplies only Top-3 probabilities.
 
 Pipeline coverage counts images with one or more qualifying animal detections over all attempts. Classification success coverage counts images with a species prediction over all attempts. Conditional classification accuracy uses successfully classified images. End-to-end recognition uses every attempt. The outcomes distinguish correct predictions, wrong predictions, no detection, input errors, detector errors, and crop/classifier errors. These are image-level measures. Object-level recall and detector mAP require box annotations.
-
-**WildQuest V2 integration:** The selected adaptive backend will require a separate evaluation mode or extension once its branches are merged and its inference policy is frozen. The pipeline described here measures the legacy detector and crop classifier.
 
 ## General versus DMV comparison
 

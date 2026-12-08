@@ -41,6 +41,7 @@ CANONICAL_MANIFEST = ROOT / "Code/configs/dataset_manifest.csv"
 CLASS_COUNT = 25
 FORMAL_COUNTS = {"test": 2500, "dmv_test": 1250}
 PROTOCOL_VERSION = 2
+V2_MODES = {"v2_standalone": "full_image", "v2_adaptive": "adaptive"}
 ARCHITECTURE = "torchvision EfficientNet-B0, 25-class linear head"
 PRIMARY_POLICY = ("Highest detector confidence among successfully classified detections, "
                   "then largest crop box area, then earliest detector output")
@@ -71,6 +72,7 @@ ERROR_STAGES = frozenset(("input", "classifier", "validation", "detector", "crop
 # Probabilities are written with 9 significant digits: an exact round trip for float32
 # softmax output, so the written vector keeps its argmax and sums to 1 within 1e-6.
 PROB_FORMAT = ".9g"
+NLL_FLOOR = 1e-12
 
 
 class HeldOutAccessError(PermissionError):
@@ -130,8 +132,8 @@ class FinalEvaluationConfig:
             fail("final_model_selected", "must be true or false")
         if self.checkpoint_sha256 is not None and not valid_sha256(self.checkpoint_sha256):
             fail("checkpoint_sha256", "must be 64 lowercase hexadecimal characters")
-        if self.mode not in ("classifier", "pipeline"):
-            fail("mode", "use classifier or pipeline")
+        if self.mode not in ("classifier", "pipeline", *V2_MODES):
+            fail("mode", "use classifier, pipeline, v2_standalone or v2_adaptive")
         if self.frozen_protocol is not None:
             validate_protocol(self.frozen_protocol)
         for name in ("batch_size", "examples_per_figure"):
@@ -286,6 +288,8 @@ def authorize_split(split: str, config: FinalEvaluationConfig, *, confirmation: 
         problems.append("final_model_selected must be true in the frozen config")
     if not config.run_id:
         problems.append("run_id must be set in the frozen config")
+    if config.mode in V2_MODES and config.run_id and len(config.run_id + "-" + split) > 64:
+        problems.append("run_id with split suffix must be at most 64 characters")
     if not config.checkpoint_sha256:
         problems.append("checkpoint_sha256 must be recorded in the frozen config")
     elif checkpoint_sha256 != config.checkpoint_sha256:
@@ -297,7 +301,8 @@ def authorize_split(split: str, config: FinalEvaluationConfig, *, confirmation: 
         problems.append("device must be explicit (cpu or cuda:N)")
     if problems:
         raise HeldOutAccessError(f"Held-out split {split!r} refused: " + "; ".join(problems))
-    return SplitAuthorization(split, True, config.run_id, True, _AUTHORIZATION_TOKEN)
+    run_id = f"{config.run_id}-{split}" if config.mode in V2_MODES else config.run_id
+    return SplitAuthorization(split, True, run_id, True, _AUTHORIZATION_TOKEN)
 
 
 def verify_frozen_protocol(authorization, config, actual) -> SplitAuthorization:
@@ -360,6 +365,7 @@ class Sample:
     observation_uuid: str = ""
     photo_url: str = ""
     source_snapshot: str = ""
+    group: str = ""
 
 
 def load_class_mapping(path) -> dict:
@@ -438,7 +444,7 @@ def _manifest_samples(contents: bytes, split: str) -> list[Sample]:
             image_width=row.get("downloaded_width", ""), image_height=row.get("downloaded_height", ""),
             file_sha256=row["file_sha256"], scientific_name=species[class_id],
             observation_uuid=row.get("observation_uuid", ""), photo_url=row.get("photo_url", ""),
-            source_snapshot=row.get("source_snapshot", "")))
+            source_snapshot=row.get("source_snapshot", ""), group=row.get("group", "")))
     if not samples:
         raise FinalEvaluationError(f"No {split} rows in manifest")
     return samples
@@ -567,7 +573,7 @@ def _finite(value, name) -> float:
 
 def prediction_row(sample: Sample, probabilities: Sequence[float], *,
                    cross_entropy: float | None = None, latency_ms: float | None = None,
-                   mean_brightness: float | None = None) -> dict:
+                   mean_brightness: float | None = None, primary_class_id: int | None = None) -> dict:
     """Validate one probability vector and build a predictions.csv row.
 
     The predicted class is the highest probability (lowest class ID on ties), so the row
@@ -581,9 +587,13 @@ def prediction_row(sample: Sample, probabilities: Sequence[float], *,
         raise FinalEvaluationError(f"{sample.sample_id}: probabilities must be in [0, 1]")
     if abs(math.fsum(probs) - 1) > float(PROBABILITY_SUM_TOLERANCE):
         raise FinalEvaluationError(f"{sample.sample_id}: probabilities sum to {math.fsum(probs):.6f}")
-    written = [format(p, PROB_FORMAT) for p in probs]
+    written = [format(p, PROB_FORMAT) for p in probs] if primary_class_id is None else list(map(repr, probs))
     values = [float(p) for p in written]
     pred_id = max(range(CLASS_COUNT), key=lambda i: (values[i], -i))
+    if primary_class_id is not None:
+        if primary_class_id not in range(CLASS_COUNT) or values[primary_class_id] != values[pred_id]:
+            raise FinalEvaluationError("Exported production primary must have a maximum probability")
+        pred_id = primary_class_id
     row = {
         "sample_id": sample.sample_id,
         "split": sample.split,
@@ -593,7 +603,8 @@ def prediction_row(sample: Sample, probabilities: Sequence[float], *,
         "pred_class_id": pred_id,
         "confidence": written[pred_id],
         "cross_entropy": "" if cross_entropy is None else format(_finite(cross_entropy, "loss"), ".9g"),
-        "latency_ms": "" if latency_ms is None else f"{_finite(latency_ms, 'latency'):.4f}",
+        "latency_ms": ("" if latency_ms is None else
+                       format(_finite(latency_ms, "latency"), ".4f" if primary_class_id is None else "")),
         "photo_id": sample.photo_id,
         "observer_id": sample.observer_id,
         "license": sample.license,
@@ -1032,6 +1043,11 @@ PROTOCOL_FIELDS = {
 
 def validate_protocol(protocol):
     """Validate the required structure shared by formal authorization and comparison."""
+    if isinstance(protocol, dict) and protocol.get("mode") in V2_MODES:
+        from .final_v2 import validate_v2_protocol
+
+        validate_v2_protocol(protocol)
+        return
     if (not isinstance(protocol, dict) or set(protocol) != PROTOCOL_FIELDS
             or protocol["version"] != PROTOCOL_VERSION or protocol["architecture"] != ARCHITECTURE
             or protocol["mode"] not in ("classifier", "pipeline")):
@@ -1071,14 +1087,9 @@ def validate_protocol(protocol):
         raise FinalEvaluationError("Missing detector identity, hashes, settings or primary selection policy")
 
 
-def scientific_protocol(config, checkpoint_sha, manifest_sha, mapping_sha, device, detector=None):
-    """Snapshot the actual scientific settings, independent of output and artifact paths."""
+def scientific_runtime(config, device, *, batch_size, num_workers):
     import torch
 
-    pipeline = config.mode == "pipeline"
-    preprocessing = preprocessing_description()
-    preprocessing["input_orientation"] = ("EXIF orientation before detector and cropping"
-                                          if pipeline else "stored pixels converted to RGB")
     environment = environment_info(device)
     runtime = {k: v for k, v in environment.items() if k != "platform"}
     cpu_info = Path("/proc/cpuinfo")
@@ -1086,8 +1097,7 @@ def scientific_protocol(config, checkpoint_sha, manifest_sha, mapping_sha, devic
                                  for line in cpu_info.read_text().splitlines()
                                  if line.startswith("model name")), None) if cpu_info.is_file() else None
     runtime.update(
-        batch_size=1 if pipeline else config.batch_size,
-        num_workers=0 if pipeline else config.num_workers,
+        batch_size=batch_size, num_workers=num_workers,
         seed=config.seed, numeric_precision="PyTorch float32 without autocast",
         float32_matmul_precision=torch.get_float32_matmul_precision(),
         threads=torch.get_num_threads(), interop_threads=torch.get_num_interop_threads(),
@@ -1099,6 +1109,17 @@ def scientific_protocol(config, checkpoint_sha, manifest_sha, mapping_sha, devic
         environment_variables={k: os.environ.get(k) for k in (
             "OMP_NUM_THREADS", "MKL_NUM_THREADS", "CUBLAS_WORKSPACE_CONFIG",
             "NVIDIA_TF32_OVERRIDE", "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE")})
+    return runtime
+
+
+def scientific_protocol(config, checkpoint_sha, manifest_sha, mapping_sha, device, detector=None):
+    """Snapshot the actual scientific settings, independent of output and artifact paths."""
+    pipeline = config.mode == "pipeline"
+    preprocessing = preprocessing_description()
+    preprocessing["input_orientation"] = ("EXIF orientation before detector and cropping"
+                                          if pipeline else "stored pixels converted to RGB")
+    runtime = scientific_runtime(config, device, batch_size=1 if pipeline else config.batch_size,
+                                 num_workers=0 if pipeline else config.num_workers)
     return {
         "version": PROTOCOL_VERSION, "mode": config.mode, "architecture": ARCHITECTURE,
         "checkpoint_sha256": checkpoint_sha, "manifest_sha256": manifest_sha,
@@ -1120,6 +1141,7 @@ def build_metadata(*, authorization: SplitAuthorization, config: FinalEvaluation
                    device=None, detector: dict | None = None,
                    predictions_source: str | None = None,
                    protocol: dict | None = None, mapping_sha256: str | None = None,
+                   config_file_sha256: str | None = None,
                    now: datetime | None = None) -> dict:
     """Machine-readable record of everything needed to reproduce one evaluation."""
     status = _git("status", "--porcelain", "--untracked-files=no")
@@ -1138,7 +1160,7 @@ def build_metadata(*, authorization: SplitAuthorization, config: FinalEvaluation
                 "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
                 "dirty": None if status is None else bool(status)},
         "classifier": {
-            "architecture": ARCHITECTURE if protocol else None,
+            "architecture": protocol["architecture"] if protocol else None,
             "checkpoint": None if checkpoint_path is None else str(checkpoint_path),
             "checkpoint_sha256": checkpoint_sha256,
             "training_metadata": training_metadata,
@@ -1160,6 +1182,7 @@ def build_metadata(*, authorization: SplitAuthorization, config: FinalEvaluation
         "environment": environment_info(device),
         "counts": counts,
         "evaluation_config": config.to_dict(),
+        "config_file_sha256": config_file_sha256,
         "evaluation_protocol": protocol,
         "effective_config_sha256": json_sha256({"config": config.to_dict(), "protocol": protocol}),
     }

@@ -13,12 +13,14 @@ import json
 import math
 import random
 from collections import Counter, defaultdict
+from dataclasses import replace
 from pathlib import Path
 from statistics import median
 from typing import Iterable, Sequence
 
 from .final_runner import (CLASS_COUNT, ERROR_STAGES, FAILURE_FIELDS, FORMAL_COUNTS,
-                           HELD_OUT_SPLITS, PIPELINE_FIELDS, PIPELINE_OUTCOMES, PRIMARY_POLICY, SPLIT_LABELS,
+                           HELD_OUT_SPLITS, NLL_FLOOR, PIPELINE_FIELDS, PIPELINE_OUTCOMES, PRIMARY_POLICY,
+                           SPLIT_LABELS, V2_MODES,
                            FinalEvaluationConfig, FinalEvaluationError, Sample, as_jsonable,
                            canonical_population, json_sha256, load_class_mapping, sha256_file,
                            validate_protocol)
@@ -475,11 +477,15 @@ def compute_split_report(predictions_path, *, split: str, failures: Sequence[dic
             "imported": "supplied CSV values (unverified provenance)",
         }[origin]
     elif evaluated and all(r["probs"] is not None for r in records):
-        metrics["cross_entropy"] = math.fsum(-math.log(max(r["probs"][r["true"]], 1e-12))
+        metrics["cross_entropy"] = math.fsum(-math.log(max(r["probs"][r["true"]], NLL_FLOOR))
                                              for r in records) / evaluated
-        metrics["cross_entropy_source"] = "probabilities (clamped at 1e-12)"
+        metrics["cross_entropy_source"] = f"probabilities (clamped at {NLL_FLOOR:g})"
     if evaluated and mode == "pipeline" and all(r["top3_correct"] is not None for r in records):
         metrics["top3_accuracy"] = sum(bool(r["top3_correct"]) for r in records) / evaluated
+    if evaluated and mode in V2_MODES:
+        if not all(r["has_top3_export"] and r["probs"] is not None for r in records):
+            raise FinalEvaluationError("V2 requires complete probabilities and the production Top-3 ranking")
+        metrics["top3_accuracy"] = sum(r["top3_correct"] for r in records) / evaluated
     top3 = metrics.get("top3_accuracy")
     all_metrics, all_per_class = confusion_metrics(confusion, unavailable=unavailable)
     # With zero successful predictions, Top-3 is zero when the export supports ranked output.
@@ -725,6 +731,23 @@ def format_split_markdown(summary: dict) -> str:
             lines += ["", f"{label} bootstrap 95% intervals ({ci['resamples']} image resamples, "
                       f"seed {ci['seed']}) · Top-1 {_pct(ci['top1_accuracy'][0])}–{_pct(ci['top1_accuracy'][1])}, "
                       f"macro F1 {_num(ci['macro_f1'][0])}–{_num(ci['macro_f1'][1])}."]
+    if v2 := summary.get("v2"):
+        lines += ["", "## Production V2 outcomes", "", "| Metric | Value | Denominator |",
+                  "|---|---:|---|"]
+        for key in ("abstention_aware_top1", "abstention_aware_top3", "abstention_aware_macro_f1",
+                    "abstention_aware_weighted_f1", "all_attempt_weighted_f1", "accepted_accuracy",
+                    "acceptance_coverage", "localization_coverage", "detection_coverage",
+                    "expected_calibration_error", "negative_log_likelihood", "runtime_failure_rate",
+                    "partial_failure_rate", "unavailable_rate"):
+            lines.append(f"| {key.replace('_', ' ').capitalize()} | {_num(m[key])} | "
+                         f"{summary['denominators'][key]} |")
+        lines += ["", f"Runtime failure images {m['runtime_failure_images']:,}. Partial failure images "
+                  f"{m['partial_failure_images']:,}. Per-stage counts are in runtime_errors_by_stage.csv."]
+        if ci := v2["observation_bootstrap_95ci"]:
+            lines += ["", f"All-attempt 95% intervals from {ci['resamples']:,} observation-cluster draws "
+                      f"with seed {ci['seed']} and {ci['clusters_first']:,} clusters. "
+                      f"Top-1 {_pct(ci['top1_accuracy'][0])}–{_pct(ci['top1_accuracy'][1])}. "
+                      f"Macro F1 {_num(ci['macro_f1'][0])}–{_num(ci['macro_f1'][1])}."]
     t = summary.get("threshold_report")
     if t:
         lines += ["", f"## Confidence threshold {t['threshold']:.2f} (supplied, not tuned here)", "",
@@ -791,7 +814,8 @@ def _read_inventory(path):
     with path.open(newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream, strict=True)
         header = reader.fieldnames or []
-        if len(header) != len(Sample.__dataclass_fields__) or set(header) != Sample.__dataclass_fields__.keys():
+        fields = set(Sample.__dataclass_fields__)
+        if len(header) != len(set(header)) or set(header) not in (fields, fields - {"group"}):
             raise FinalEvaluationError(f"Invalid selected sample inventory: {path}")
         return [Sample(**{**row, "true_class_id": int(row["true_class_id"])}) for row in reader]
 
@@ -831,9 +855,26 @@ def load_run(run_dir) -> dict:
         failures = load_failures(run_dir / "failed_samples.csv", expected_split=split,
                                  successful_ids=(r["sample_id"] for r in records))
         inventory = _read_inventory(run_dir / "selected_samples.csv")
+        config = (FinalEvaluationConfig.from_dict(metadata["evaluation_config"])
+                  if summary["mode"] in V2_MODES else None)
         recomputed = compute_split_report(predictions, split=split, failures=failures,
                                           mode=summary["mode"], origin=summary["origin"],
-                                          inventory=inventory)
+                                          inventory=inventory, high_confidence=config.high_confidence if config else .9)
+        attempts = None
+        if config:
+            from .final_v2_reporting import reconcile_evidence, v2_statistics
+
+            hashes = metadata.get("artifact_sha256")
+            if (not isinstance(hashes, dict) or set(hashes) != set(outputs) -
+                    {"evaluation_metadata.json", "run_status.json"} or
+                    any(sha256_file(run_dir / name) != digest for name, digest in hashes.items())):
+                raise FinalEvaluationError(f"V2 output artifact hash mismatch: {run_dir}")
+            attempts = reconcile_evidence(run_dir, inventory)
+            metrics, _, _, _, _, _, groups, audit, intervals = v2_statistics(recomputed, attempts, config)
+            recomputed["summary"]["metrics"].update(metrics)
+            if any(summary["v2"].get(k) != v for k, v in (
+                    ("wildlife_groups", groups), ("audit", audit), ("observation_bootstrap_95ci", intervals))):
+                raise FinalEvaluationError(f"V2 summary differs from reconciled evidence: {run_dir}")
         counts = {**recomputed["summary"]["counts"], "selected": len(inventory)}
         if counts != summary["counts"] or not records:
             raise FinalEvaluationError(f"Run counts disagree with reconciled outcomes: {run_dir}")
@@ -844,7 +885,7 @@ def load_run(run_dir) -> dict:
         raise FinalEvaluationError(f"Missing or invalid run artifacts in {run_dir}: {exc}") from exc
     return {"dir": run_dir, "summary": summary, "per_class": recomputed["all_attempt_per_class"],
             "confusion": recomputed["confusion"], "metadata": metadata, "records": records,
-            "inventory": inventory}
+            "inventory": inventory, "attempts": attempts}
 
 
 def _formal_protocol(run):
@@ -859,6 +900,9 @@ def _formal_protocol(run):
     validate_protocol(protocol)
     config = FinalEvaluationConfig.from_dict(metadata.get("evaluation_config"))
     expected, digest = canonical_population(split)
+    v2 = protocol["mode"] in V2_MODES
+    if not v2 and not any(sample.group for sample in run["inventory"]):
+        expected = [replace(sample, group="") for sample in expected]
     if (len(run["inventory"]) != FORMAL_COUNTS[split] or set(run["inventory"]) != set(expected)):
         raise FinalEvaluationError(f"Incomplete or noncanonical formal sample population: {directory}")
     if (protocol["manifest_sha256"] != digest
@@ -872,24 +916,24 @@ def _formal_protocol(run):
         ("manifest hash", _meta(run, "dataset", "manifest_sha256"), protocol["manifest_sha256"]),
         ("class mapping hash", _meta(run, "dataset", "class_mapping_sha256"), protocol["class_mapping_sha256"]),
         ("preprocessing", metadata.get("preprocessing"), protocol["preprocessing"]),
-        ("confidence policy", {
-            "review_threshold": metadata.get("review_threshold"),
-            "high_confidence_cutoff": metadata.get("high_confidence_cutoff"),
-        }, protocol["confidence_policy"]),
     )
     for name, actual, value in checks:
         if actual != value:
             raise FinalEvaluationError(f"Missing or inconsistent formal {name}: {directory}")
+    expected_id = f"{config.run_id}-{split}" if v2 else config.run_id
+    confidence = {"review_threshold": config.review_threshold, "high_confidence_cutoff": config.high_confidence}
     if ("review_threshold" not in metadata or config.frozen_protocol != protocol
             or config.final_model_selected is not True or config.mode != protocol["mode"]
             or config.checkpoint_sha256 != protocol["checkpoint_sha256"]
-            or config.run_id != metadata.get("run_id") or not config.run_id
-            or {"review_threshold": config.review_threshold, "high_confidence_cutoff": config.high_confidence}
-            != protocol["confidence_policy"]):
+            or expected_id != metadata.get("run_id") or not config.run_id
+            or any(metadata.get(k) != value for k, value in confidence.items())
+            or not v2 and confidence != protocol["confidence_policy"]):
         raise FinalEvaluationError(f"Missing or inconsistent formal frozen configuration: {directory}")
     runtime = protocol["runtime"]
     if (runtime["device"] != config.device or runtime["seed"] != config.seed
-            or protocol["bootstrap"] != {"resamples": config.bootstrap_resamples, "seed": config.seed}
+            or protocol["bootstrap"]["resamples"] != config.bootstrap_resamples
+            or protocol["bootstrap"]["seed"] != config.seed
+            or not v2 and set(protocol["bootstrap"]) != {"resamples", "seed"}
             or (protocol["mode"] == "classifier" and
                 (runtime["batch_size"], runtime["num_workers"]) != (config.batch_size, config.num_workers))
             or (protocol["mode"] == "pipeline" and
@@ -905,7 +949,15 @@ def _formal_protocol(run):
                 integrity.get(key) != protocol[key] for key in
                 ("manifest_sha256", "class_mapping_sha256", "checkpoint_sha256"))):
         raise FinalEvaluationError(f"Missing or inconsistent formal integrity verification: {directory}")
-    if protocol["mode"] == "pipeline":
+    if v2:
+        classifier = _meta(run, "classifier", "training_metadata")
+        if (not classifier or any(classifier.get(k) != v for k, v in protocol["classifier"].items()
+                                  if k != "candidate")
+                or metadata.get("detector") != protocol["detector"] or run["attempts"] is None
+                or protocol["metrics"]["high_confidence_cutoff"] != config.high_confidence
+                or (runtime["batch_size"], runtime["num_workers"]) != (1, 0)):
+            raise FinalEvaluationError(f"Invalid V2 formal provenance: {directory}")
+    elif protocol["mode"] == "pipeline":
         detector = metadata.get("detector")
         if not isinstance(detector, dict) or {k: v for k, v in detector.items() if k != "model_bundle"} != protocol["detector"]:
             raise FinalEvaluationError(f"Missing or inconsistent formal detector identity or settings: {directory}")
@@ -937,7 +989,7 @@ def _meta(run, *keys):
 
 
 def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
-                 bootstrap_resamples: int = 0, seed: int = 42) -> dict:
+                 bootstrap_resamples: int = 0, seed: int = 42, paired: bool = False) -> dict:
     """Compare independently reconciled runs. Deltas are second minus first."""
     a, b = load_run(general_dir), load_run(dmv_dir)
     if a["dir"] == b["dir"]:
@@ -945,29 +997,53 @@ def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
     sa, sb = a["summary"], b["summary"]
     splits = (sa["split"], sb["split"])
     formal = bool(set(splits) & set(HELD_OUT_SPLITS))
+    v2 = sa["mode"] in V2_MODES and sb["mode"] in V2_MODES
+    if (sa["mode"] in V2_MODES or sb["mode"] in V2_MODES) and not v2:
+        raise FinalEvaluationError("V2 comparison requires two V2 runs")
+    if v2 and not paired and sa["mode"] != sb["mode"]:
+        raise FinalEvaluationError("Different V2 modes require a matched standalone versus adaptive comparison")
+    if paired:
+        if not v2 or (sa["mode"], sb["mode"]) != tuple(V2_MODES) or splits[0] != splits[1]:
+            raise FinalEvaluationError("Paired comparison requires standalone then adaptive on the same split")
+        if {s.sample_id: s for s in a["inventory"]} != {s.sample_id: s for s in b["inventory"]}:
+            raise FinalEvaluationError("Paired comparison requires identical labeled sample inventories")
     problems = []
-    if formal:
-        if splits != HELD_OUT_SPLITS:
+    if formal or v2 and not paired:
+        if formal and not paired and splits != HELD_OUT_SPLITS:
             raise FinalEvaluationError("Formal comparison requires General test first and DMV test second")
-        protocols = _formal_protocol(a), _formal_protocol(b)
-        diff = [key for key in sorted(protocols[0]) if protocols[0][key] != protocols[1][key]]
+        protocols = (_formal_protocol(a), _formal_protocol(b)) if formal else (
+            _meta(a, "evaluation_protocol"), _meta(b, "evaluation_protocol"))
+        diff = _protocol_differences(*protocols, paired=paired)
         if diff:
-            raise FinalEvaluationError(f"Incompatible formal evaluation protocols: {', '.join(diff)}")
+            kind = "formal " if formal else ""
+            raise FinalEvaluationError(f"Incompatible {kind}evaluation protocols: {', '.join(diff)}")
         # Formal intervals use the matching frozen reporting settings.
-        bootstrap_resamples = protocols[0]["bootstrap"]["resamples"]
-        seed = protocols[0]["bootstrap"]["seed"]
-    else:
+        if formal:
+            bootstrap_resamples = protocols[0]["bootstrap"]["resamples"]
+            seed = protocols[0]["bootstrap"]["seed"]
+    elif not paired:
         if sa["mode"] != sb["mode"]:
             raise FinalEvaluationError("Cannot compare classifier results with pipeline results")
         pa, pb = (run["metadata"].get("evaluation_protocol") for run in (a, b))
         if pa != pb:
             problems.append("Evaluation provenance or scientific settings differ")
+    if paired and not formal:
+        differences = _protocol_differences(_meta(a, "evaluation_protocol"), _meta(b, "evaluation_protocol"),
+                                            paired=True)
+        if differences == ["source_sha256"] and allow_different_models:
+            problems.append("Development evaluation source snapshots differ")
+        elif differences:
+            raise FinalEvaluationError("Paired V2 run protocols do not match shared scientific settings")
     if problems and not allow_different_models:
         raise FinalEvaluationError("Development results have different protocols. "
                                    "Use --allow-different-models for an experimental comparison.")
     metric_names = ["conditional_top1_accuracy", "conditional_top3_accuracy", "conditional_macro_f1",
                     "all_attempt_top1_recognition_accuracy", "all_attempt_top3_recognition_accuracy",
                     "all_attempt_macro_f1", "weighted_f1", "macro_precision", "macro_recall", "cross_entropy"]
+    if v2:
+        from .final_v2_reporting import V2_DENOMINATORS
+
+        metric_names += list(V2_DENOMINATORS)
     overall = []
     for name in metric_names:
         va, vb = sa["metrics"].get(name), sb["metrics"].get(name)
@@ -1011,10 +1087,23 @@ def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
                            ("first only" if key in ca else "second only"),
         })
 
-    difference_ci = (bootstrap_difference(a["records"], b["records"], bootstrap_resamples, seed)
-                     if bootstrap_resamples else None)
+    if v2:
+        from .final_v2_reporting import cluster_intervals, observation_key
+
+        shared = {observation_key(r) for r in a["attempts"]} & {observation_key(r) for r in b["attempts"]}
+        if shared and not paired:
+            difference_ci = None
+            problems.append("Between-split intervals omitted because the splits share observation IDs")
+        else:
+            difference_ci = cluster_intervals(a["attempts"], bootstrap_resamples, seed, second=b["attempts"],
+                                              paired=paired)
+    else:
+        difference_ci = (bootstrap_difference(a["records"], b["records"], bootstrap_resamples, seed)
+                         if bootstrap_resamples else None)
     label_a, label_b = sa["split_label"], sb["split_label"]
-    if label_a == label_b:  # e.g. two development fixtures: add the run IDs
+    if paired:
+        label_a, label_b = f"{label_a} standalone", f"{label_b} adaptive"
+    elif label_a == label_b:  # e.g. two development fixtures: add the run IDs
         label_a = f"{label_a} ({_meta(a, 'run_id') or a['dir'].parent.name})"
         label_b = f"{label_b} ({_meta(b, 'run_id') or b['dir'].parent.name})"
     comparison = {
@@ -1024,7 +1113,8 @@ def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
         "pooled_headline": None,
         "pooled_headline_note": "Splits are reported separately and never pooled.",
         "development_fixture": not formal,
-        "comparison_type": ("formal_general_vs_dmv" if formal else
+        "comparison_type": (("formal_matched_modes" if formal else "development_matched_modes") if paired else
+                            "formal_general_vs_dmv" if formal else
                             "experimental_cross_protocol" if problems else "development_only"),
         "per_class_denominator": "all_attempted_images",
         "confusion_denominator": "successfully_predicted_images",
@@ -1034,8 +1124,53 @@ def compare_runs(general_dir, dmv_dir, *, allow_different_models: bool = False,
         "per_class": per_class,
         "confusions": confusions,
     }
-    comparison["observations"] = observations(comparison)
+    if v2:
+        comparison["wildlife_groups"] = _compare_groups(sa, sb)
+        comparison["runtime_failure_stages"] = {
+            "first": sa["v2"]["audit"]["error_stages"], "second": sb["v2"]["audit"]["error_stages"]}
+    if paired:
+        from .final_v2_reporting import recognition_pair
+
+        first = {r["sample_id"]: recognition_pair(r) for r in a["attempts"]}
+        second = {r["sample_id"]: recognition_pair(r) for r in b["attempts"]}
+        transitions = Counter()
+        for key, (true, pred) in first.items():
+            _, adaptive = second[key]
+            transitions[true == pred, true == adaptive] += 1
+        comparison["paired_top1"] = {
+            "correct_to_correct": transitions[True, True], "correct_to_miss": transitions[True, False],
+            "miss_to_correct": transitions[False, True], "miss_to_miss": transitions[False, False],
+        }
+        comparison["observations"] = [
+            f"Adaptive classified {transitions[False, True]} standalone misses correctly and missed "
+            f"{transitions[True, False]} photos that standalone classified correctly."
+        ]
+    else:
+        comparison["observations"] = observations(comparison)
     return as_jsonable(comparison)
+
+
+def _protocol_differences(a, b, *, paired):
+    if a is None or b is None or not paired:
+        return [k for k in sorted((a or {}).keys() | (b or {}).keys()) if (a or {}).get(k) != (b or {}).get(k)]
+    differing_by_design = {"mode", "production_config_sha256", "confidence_policy", "detector", "runtime"}
+    differences = [k for k in sorted(a.keys() | b.keys()) if k not in differing_by_design and a.get(k) != b.get(k)]
+    runtime_a, runtime_b = a["runtime"], b["runtime"]
+    differences.extend(f"runtime.{k}" for k in sorted(runtime_a.keys() | runtime_b.keys())
+                       if k != "onnxruntime_providers" and runtime_a.get(k) != runtime_b.get(k))
+    return differences
+
+
+def _compare_groups(first, second):
+    groups_a, groups_b = ({r["group"]: r for r in s["v2"]["wildlife_groups"]} for s in (first, second))
+    rows = []
+    for group in sorted(groups_a.keys() | groups_b.keys()):
+        a, b = groups_a.get(group, {}), groups_b.get(group, {})
+        for key in sorted((a.keys() | b.keys()) - {"group"}):
+            x, y = a.get(key), b.get(key)
+            rows.append({"group": group, "metric": key, "first": x, "second": y,
+                         "difference": None if x is None or y is None else y - x})
+    return rows
 
 
 def bootstrap_difference(first_records, second_records, resamples: int, seed: int) -> dict:
@@ -1069,12 +1204,12 @@ def observations(comparison: dict) -> list[str]:
                         ("all_attempt_macro_f1", "All-attempt macro F1")):
         row = overall[name]
         if row["difference"] is not None:
-            unit = (f"{row['difference'] * 100:+.1f} percentage points" if "accuracy" in name
+            unit = (f"{row['difference'] * 100:+.1f} percentage points" if "top1" in name
                     else f"{row['difference']:+.3f}")
             notes.append(f"{label}: {first} {row['first']:.4f}, {second} {row['second']:.4f} "
                          f"({unit}).")
     ci = comparison.get("difference_bootstrap_95ci")
-    if ci:
+    if ci and ci["denominator"] == "conditional_successful_predictions":
         lo, hi = ci["top1_accuracy_difference"]
         crosses = lo <= 0 <= hi
         notes.append(f"Bootstrap 95% interval for the conditional Top-1 difference: [{lo * 100:+.1f}, "
@@ -1127,6 +1262,23 @@ def write_comparison(comparison: dict, output_dir, *, figures: bool = True) -> l
                                               encoding="utf-8")
     written = ["comparison_summary.json", "comparison_overall.csv", "comparison_per_class.csv",
                "comparison_confusions.csv", "comparison.md"]
+    if "wildlife_groups" in comparison:
+        name = "comparison_wildlife_groups.csv"
+        write_csv(output_dir / name, ("group", "metric", "first", "second", "difference"),
+                  comparison["wildlife_groups"])
+        written.append(name)
+    if "runtime_failure_stages" in comparison:
+        name = "comparison_runtime_errors.csv"
+        stage_counts = comparison["runtime_failure_stages"]
+        first, second = ({r["stage"]: r for r in stage_counts[k]} for k in ("first", "second"))
+        rows = []
+        for stage in sorted(first.keys() | second.keys()):
+            a, b = first.get(stage, {}), second.get(stage, {})
+            rows.append({"stage": stage, **{f"{key}_first": a.get(key, 0) for key in ("images", "events")},
+                         **{f"{key}_second": b.get(key, 0) for key in ("images", "events")}})
+        write_csv(output_dir / name, ("stage", "images_first", "images_second", "events_first", "events_second"),
+                  rows)
+        written.append(name)
     if figures:
         from . import final_plots
         written += final_plots.comparison_figures(output_dir, comparison)
@@ -1140,16 +1292,24 @@ def format_comparison_markdown(comparison: dict) -> str:
         label = ("Experimental cross-model or cross-protocol comparison" if comparison["warnings"]
                  else "Development-only comparison")
         lines += [f"> {label}.", ""]
-    lines += ["Differences are " + f"{second} − {first}. The splits are reported separately; "
-              "no pooled headline accuracy is computed.", "",
+    lines += [f"Differences are {second} − {first}.", "",
               f"| Metric | {first} | {second} | Difference |", "|---|---:|---:|---:|"]
     for row in comparison["overall"]:
         fmt = (lambda v: "n/a" if v is None else (f"{v:,}" if isinstance(v, int) else f"{v:.4f}"))
         diff = row["difference"]
         diff_text = "n/a" if diff is None else (f"{diff:+,}" if isinstance(diff, int) else f"{diff:+.4f}")
         lines.append(f"| {row['metric']} | {fmt(row['first'])} | {fmt(row['second'])} | {diff_text} |")
-    lines += ["", "## Observations (facts for the regional-generalization discussion)", ""]
+    lines += ["", "## Observations", ""]
     lines += [f"- {note}" for note in comparison["observations"]]
+    lines += [f"- {note}" for note in comparison["warnings"]]
+    interval = comparison["difference_bootstrap_95ci"]
+    if interval and interval["unit"] == "observation":
+        lo_acc, hi_acc = interval["top1_accuracy_difference"]
+        lo_f1, hi_f1 = interval["macro_f1_difference"]
+        method = "paired" if interval["paired"] else "independent between splits"
+        lines += ["", f"The {method} observation-cluster 95% interval for the raw all-attempt Top-1 "
+                  f"difference is [{lo_acc * 100:+.2f}, {hi_acc * 100:+.2f}] percentage points. "
+                  f"The macro F1 difference interval is [{lo_f1:+.4f}, {hi_f1:+.4f}]."]
     lines += ["", "## All-attempt per-species F1", "",
               f"| Species | Support ({first}) | Support ({second}) | F1 ({first}) | F1 ({second}) | Δ F1 |",
               "|---|---:|---:|---:|---:|---:|"]
