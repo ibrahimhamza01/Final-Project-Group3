@@ -8,7 +8,9 @@ are ever read back, so an ``image_ref`` cannot point outside the photo directory
 
 import base64
 import io
+import json
 import re
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -48,6 +50,33 @@ def photo_path(photo_dir, image_ref):
         return None
     path = Path(photo_dir) / image_ref
     return path if path.is_file() else None
+
+
+def load_review_photo(photo_dir, capture):
+    """Verify the locally retained capture against the pixels used for inference."""
+    from app.render import ImageLoadError, load_image
+    from wildquest.detection.crops import is_valid_pixel_box
+    from wildquest.observations import ObservationError
+
+    if capture is None:
+        raise ObservationError("This observation has no saved localized evidence.")
+    path = photo_path(photo_dir, capture["image_ref"])
+    if not path:
+        raise ObservationError("The original capture is unavailable.")
+    try:
+        image = load_image(path.read_bytes())
+    except (ImageLoadError, OSError) as exc:
+        raise ObservationError("The original capture could not be opened.") from exc
+    if (image.size != (capture["width"], capture["height"])
+            or sha256(image.tobytes()).hexdigest() != capture["pixel_digest"]):
+        raise ObservationError("The retained photo differs from the original capture.")
+    try:
+        boxes = [tuple(json.loads(capture[key])) for key in ("box", "crop_box")]
+    except (TypeError, ValueError) as exc:
+        raise ObservationError("This observation has no usable saved animal box.") from exc
+    if not all(is_valid_pixel_box(box, image.size) for box in boxes):
+        raise ObservationError("This observation has no usable saved animal box.")
+    return image
 
 
 def thumbnail_data_uri(photo_dir, image_ref, side=THUMB_SIDE):

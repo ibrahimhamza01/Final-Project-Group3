@@ -80,8 +80,9 @@ See the [CV pipeline validation guide](docs/cv_pipeline_validation.md) for GPU a
 
 Streamlit and the CLI use the shared V2 pipeline with the approved ConvNeXt-Small 384 checkpoint.
 Photo Identification classifies gallery images without a detector and stores suggestions outside the journal.
-Wildlife Discovery uses MegaDetector V6 and the adaptive policy. Localized observations stay pending
-explicit verification and award zero XP. [Run the app](docs/app_setup.md)
+Wildlife Discovery uses MegaDetector V6 and the adaptive policy. Open Review to approve, correct or
+reject a pending animal observation. Eligible approvals update the collection and XP ledger using
+the verified species. [Run the app](docs/app_setup.md)
 
 ```bash
 python Code/scripts/predict_image_v2.py --config Code/configs/identification_v2.json --image path/to/photo.jpg

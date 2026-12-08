@@ -10,7 +10,7 @@ from app.providers.observations import StorageError, legacy_request_range, stora
 from wildquest.observations import RequestConflictError
 from wildquest.observations.models import DISCOVERY_REQUEST_PREFIX, to_utc_text
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identification_schema (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -97,6 +97,57 @@ MIGRATION_V2 = (
        BEGIN SELECT RAISE(ABORT, 'Discovery requires immutable localized evidence'); END""",
 )
 
+MIGRATION_V3 = (
+    """CREATE TRIGGER identification_v2_event_matches_capture
+       BEFORE UPDATE OF event ON identification_animals
+       WHEN NEW.request_id GLOB 'app-discovery:*' AND NEW.event IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM identification_sessions AS s WHERE s.id = NEW.submission_id
+             AND s.scope LIKE 'v2-discovery:%' AND s.retention_resolved = 1
+             AND s.user_id IS json_extract(NEW.event, '$.user_id')
+             AND s.observed_at IS json_extract(NEW.event, '$.observed_at')
+             AND s.latitude IS json_extract(NEW.event, '$.latitude')
+             AND s.longitude IS json_extract(NEW.event, '$.longitude')
+             AND s.image_ref IS json_extract(NEW.event, '$.image_ref'))
+       BEGIN SELECT RAISE(ABORT, 'Discovery event must match its original capture'); END""",
+    """CREATE TRIGGER identification_v2_session_immutable
+       BEFORE UPDATE ON identification_sessions
+       WHEN OLD.scope LIKE 'v2-%' AND (
+           NEW.id IS NOT OLD.id OR NEW.user_id IS NOT OLD.user_id
+           OR NEW.fingerprint IS NOT OLD.fingerprint OR NEW.scope IS NOT OLD.scope
+           OR NEW.width IS NOT OLD.width OR NEW.height IS NOT OLD.height
+           OR NEW.pixel_digest IS NOT OLD.pixel_digest OR NEW.provenance IS NOT OLD.provenance
+           OR NEW.observed_at IS NOT OLD.observed_at OR NEW.time_source IS NOT OLD.time_source
+           OR NEW.latitude IS NOT OLD.latitude OR NEW.longitude IS NOT OLD.longitude
+           OR NEW.keep_photo IS NOT OLD.keep_photo OR NEW.created_at IS NOT OLD.created_at
+           OR (OLD.retention_resolved = 1 AND
+               (NEW.image_ref IS NOT OLD.image_ref OR NEW.retention_resolved != 1))
+           OR (OLD.accepted_detections IS NOT NULL
+               AND NEW.accepted_detections IS NOT OLD.accepted_detections)
+           OR (OLD.whole_evidence IS NOT NULL AND
+               (NEW.whole_evidence IS NOT OLD.whole_evidence OR NEW.whole_raw IS NOT OLD.whole_raw)))
+       BEGIN SELECT RAISE(ABORT, 'Submission input and committed evidence are immutable'); END""",
+    """CREATE TRIGGER identification_v2_animal_immutable
+       BEFORE UPDATE ON identification_animals
+       WHEN OLD.request_id GLOB 'app-discovery:*' AND (
+           NEW.id IS NOT OLD.id OR NEW.submission_id IS NOT OLD.submission_id
+           OR NEW.request_id IS NOT OLD.request_id OR NEW.detector_index IS NOT OLD.detector_index
+           OR NEW.box IS NOT OLD.box OR NEW.crop_box IS NOT OLD.crop_box
+           OR NEW.detector_confidence IS NOT OLD.detector_confidence
+           OR (OLD.crop_raw IS NOT NULL AND NEW.crop_raw IS NOT OLD.crop_raw)
+           OR (OLD.predictions IS NOT NULL AND
+               (NEW.predictions IS NOT OLD.predictions
+                OR NEW.localized_evidence IS NOT OLD.localized_evidence))
+           OR (OLD.event IS NOT NULL AND NEW.event IS NOT OLD.event)
+           OR (OLD.observation_id IS NOT NULL AND NEW.observation_id IS NOT OLD.observation_id))
+       BEGIN SELECT RAISE(ABORT, 'Detection identity and committed evidence are immutable'); END""",
+    """CREATE TRIGGER identification_v2_animal_no_delete BEFORE DELETE ON identification_animals
+       WHEN OLD.request_id GLOB 'app-discovery:*'
+       BEGIN SELECT RAISE(ABORT, 'Detection identity and committed evidence are immutable'); END""",
+    """CREATE TRIGGER identification_v2_session_no_delete BEFORE DELETE ON identification_sessions
+       WHEN OLD.scope LIKE 'v2-%'
+       BEGIN SELECT RAISE(ABORT, 'Submission input and committed evidence are immutable'); END""",
+)
+
 
 def json_text(value):
     return json.dumps(value, allow_nan=False)
@@ -123,12 +174,16 @@ class IdentificationStore:
             schema = db.execute("SELECT * FROM identification_schema WHERE singleton = 1").fetchone()
             if schema["mode"] != mode:
                 raise StorageError("This journal belongs to a different identification mode.")
+            if not 1 <= schema["version"] <= SCHEMA_VERSION:
+                raise StorageError("This journal uses an unsupported identification schema.")
             if schema["version"] == 1:
                 for statement in MIGRATION_V2:
                     db.execute(statement)
-                db.execute("UPDATE identification_schema SET version = 2 WHERE singleton = 1")
-            elif schema["version"] != SCHEMA_VERSION:
-                raise StorageError("This journal uses an unsupported identification schema.")
+            if schema["version"] < 3:
+                for statement in MIGRATION_V3:
+                    db.execute(statement)
+                db.execute("UPDATE identification_schema SET version = ? WHERE singleton = 1",
+                           (SCHEMA_VERSION,))
 
     @contextmanager
     def connection(self, *, write=False):
@@ -194,6 +249,20 @@ class IdentificationStore:
                    ORDER BY detector_index""", (submission_id,),
             ).fetchall()
         return session, animals
+
+    def review_capture(self, user_id, request_id, observation_id):
+        """Resolve evidence even if recording stopped before linking the committed observation."""
+        with self.connection() as db:
+            return db.execute(
+                """SELECT s.image_ref, s.pixel_digest, s.width, s.height, s.provenance,
+                          a.box, a.crop_box, a.detector_index, a.localized_evidence
+                   FROM identification_animals AS a
+                   JOIN identification_sessions AS s ON s.id = a.submission_id
+                   WHERE a.request_id = ? AND s.user_id = ? AND s.scope LIKE 'v2-discovery:%'
+                     AND a.localized_evidence IS NOT NULL AND a.event IS NOT NULL
+                     AND (a.observation_id IS NULL OR a.observation_id = ?)""",
+                (request_id, user_id, observation_id),
+            ).fetchone()
 
     def save_plan(self, submission_id, detections, errors, provenance, *,
                   accepted_count=None, crop_boxes=None):

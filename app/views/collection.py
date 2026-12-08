@@ -33,10 +33,9 @@ def _card(entry):
             st.markdown(f"{GROUP_ICONS.get(sp.group, '')} <span class='wq-species'>"
                         f"{sp.common_name}</span><br><span class='wq-sci'>{sp.scientific_name}"
                         "</span>", unsafe_allow_html=True)
-            st.caption(f"✅ Discovered {nice_time(entry['first_seen'])}  \n"
-                       f"Seen {entry['verified_observations']}× in {entry['encounters']} "
-                       f"encounter{'s' if entry['encounters'] != 1 else ''} · best "
-                       f"{pct(entry['best_confidence'])}")
+            st.caption(f"First seen {nice_time(entry['first_seen'])}  \n"
+                       f"{entry['verified_observations']} verified in {entry['encounters']} "
+                       f"encounter{'s' if entry['encounters'] != 1 else ''}")
         else:
             st.markdown(f"🔒 <span class='wq-species wq-locked'>{sp.common_name}</span><br>"
                         f"<span class='wq-sci'>{sp.scientific_name}</span>",
@@ -46,8 +45,7 @@ def _card(entry):
 
 
 def render(observations):
-    collection = observations.collection()
-    summary = observations.summary()
+    collection, summary = observations.progress()
     page_header("Field guide collection",
                 f"{collection['discovered']} of {collection['total_species']} DMV species "
                 f"discovered ({pct(collection['progress'])})")

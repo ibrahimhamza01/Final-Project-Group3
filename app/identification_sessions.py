@@ -9,7 +9,7 @@ from app.contracts import ResponseError, parse_prediction
 from app.identification_store import IdentificationStore
 from app.mock_data import choose_scenario
 from app.photos import photo_path, save_photo
-from app.providers.inference import describe_failure, normalize_box, v2_provenance
+from app.providers.inference import INFERENCE_IMPLEMENTATION, describe_failure, normalize_box, v2_provenance
 from app.providers.observations import StorageError, capture_time, choose_observed_at, photo_fingerprint, utc_now
 from app.species import SPECIES
 from wildquest.detection import Detection
@@ -193,7 +193,8 @@ def _record(store, observations, session, animal, new_outcomes, recording_errors
         if outcome.get("request_id") != animal["request_id"]:
             raise RequestConflictError("The journal returned a different animal's request.")
         store.mark_recorded(animal, outcome["observation_id"])
-        new_outcomes[animal_id] = outcome
+        if new_outcomes is not None:
+            new_outcomes[animal_id] = outcome
     except (ObservationError, StorageError) as exc:
         if isinstance(exc, RequestConflictError):
             stage = "conflict"
@@ -336,8 +337,7 @@ def process_v2(config, observations, get_inference, experience, *, data=None, im
     needs_pixels = pending_plan or session["whole_evidence"] is None or any(
         animal["crop_raw"] is None for animal in animals)
     provenance = json.loads(session["provenance"])
-    pipeline = _decision_pipeline(provenance)
-    new_outcomes, recording_errors = {}, {}
+    recording_errors = {}
     save_error = setup_error = None
 
     retained = image is None and needs_pixels and session["image_ref"]
@@ -364,11 +364,12 @@ def process_v2(config, observations, get_inference, experience, *, data=None, im
             raise ResponseError("The inference provider does not match this journal mode.")
         return provider
 
-    def inference_allowed():
+    @cache
+    def compatible():
         nonlocal setup_error
-        if image is None:
-            return False
         try:
+            if provenance.get("implementation_sha256") != INFERENCE_IMPLEMENTATION:
+                raise ValueError("Unfinished inference requires the original implementation.")
             if provenance != current_provenance(provenance.get("scenario")):
                 raise ValueError("Resume unfinished inference with the original model and policy settings.")
         except (OSError, KeyError, ValueError) as exc:
@@ -380,11 +381,11 @@ def process_v2(config, observations, get_inference, experience, *, data=None, im
         if discovery and not session["retention_resolved"] and image is not None:
             _resolve_retention(store, session, config.photo_dir, session["fingerprint"], image,
                                lossless=True)
-        if needs_pixels and inference_allowed():
+        if needs_pixels and image is not None and compatible():
             if session["whole_evidence"] is None:
                 try:
                     raw = backend().classify(image)
-                    evidence = pipeline.whole_evidence(raw).to_dict()
+                    evidence = _decision_pipeline(provenance).whole_evidence(raw).to_dict()
                 except Exception as exc:
                     store.save_whole(submission_id, None, None, _failure("classifier", exc))
                 else:
@@ -420,22 +421,24 @@ def process_v2(config, observations, get_inference, experience, *, data=None, im
         if discovery:
             session, animals = store.snapshot(submission_id)
             single = session["accepted_detections"] == 1
-            full = _saved_scores(session["whole_raw"], pipeline) if single else None
-            for animal in animals:
-                if animal["crop_raw"] is None or animal["predictions"] is not None or (single and full is None):
-                    continue
-                crop = _saved_scores(animal["crop_raw"], pipeline)
-                evidence = pipeline.localized_evidence(_planned(animal), crop, full=full).to_dict()
-                store.save_classification(animal, evidence["classification"]["top3"], None, evidence=evidence)
+            unfinished = [animal for animal in animals
+                          if animal["crop_raw"] is not None and animal["predictions"] is None]
+            if unfinished and (not single or session["whole_raw"] is not None) and compatible():
+                pipeline = _decision_pipeline(provenance)
+                full = _saved_scores(session["whole_raw"], pipeline) if single else None
+                for animal in unfinished:
+                    crop = _saved_scores(animal["crop_raw"], pipeline)
+                    evidence = pipeline.localized_evidence(_planned(animal), crop, full=full).to_dict()
+                    store.save_classification(animal, evidence["classification"]["top3"], None, evidence=evidence)
             session, animals = store.snapshot(submission_id)
             for animal in animals:
                 if (animal["localized_evidence"] is not None and animal["observation_id"] is None
                         and session["retention_resolved"]):
-                    _record(store, observations, session, animal, new_outcomes, recording_errors)
+                    _record(store, observations, session, animal, None, recording_errors)
     except StorageError as exc:
         save_error = str(exc)
 
-    return _v2_entry(store, observations, submission_id, discovery, new_outcomes,
+    return _v2_entry(store, observations, submission_id, discovery,
                      recording_errors, save_error=save_error, setup_error=setup_error)
 
 
@@ -456,11 +459,11 @@ def _historical_entry(store, observations, session, animals):
     return entry
 
 
-def _v2_entry(store, observations, submission_id, discovery, new_outcomes, recording_errors,
+def _v2_entry(store, observations, submission_id, discovery, recording_errors,
               *, save_error=None, setup_error=None):
     session, animals = store.snapshot(submission_id)
     provenance = json.loads(session["provenance"])
-    pipeline = _decision_pipeline(provenance)
+    implementation_matches = provenance.get("implementation_sha256") == INFERENCE_IMPLEMENTATION
     size = session["width"], session["height"]
     whole = json.loads(session["whole_evidence"] or "null")
     errors = json.loads(session["detection_errors"])
@@ -479,33 +482,39 @@ def _v2_entry(store, observations, submission_id, discovery, new_outcomes, recor
     rows, pending_saves = [], False
     for animal in animals:
         evidence = json.loads(animal["localized_evidence"] or "null")
-        provisional = evidence is None and animal["crop_raw"] is not None
+        provisional = implementation_matches and evidence is None and animal["crop_raw"] is not None
         if provisional:
             if session["accepted_detections"] != 1 or session["whole_raw"] is not None:
                 pending_saves = True
+            pipeline = _decision_pipeline(provenance)
             crop = _saved_scores(animal["crop_raw"], pipeline)
             evidence = pipeline.localized_evidence(_planned(animal), crop).to_dict()
-        outcome = new_outcomes.get(animal["id"])
-        if animal["observation_id"] is not None:
+        outcome = None
+        if animal["event"] is not None:
             try:
-                stored = observations.recorded_event(json.loads(animal["event"]), animal["observation_id"])
-                outcome = dict(outcome or stored, status=stored["status"], total_xp=stored["total_xp"])
+                outcome = observations.recorded_event(
+                    json.loads(animal["event"]), animal["observation_id"], show_award=True)
             except ObservationError as exc:
                 outcome = {"error": f"Observation conflict requires attention. {exc}"}
             except StorageError as exc:
                 outcome = {"error": str(exc)}
                 pending_saves = True
-        elif animal["localized_evidence"] is not None:
+        if animal["observation_id"] is None and animal["localized_evidence"] is not None:
             error = (recording_errors.get(animal["id"])
                      or json.loads(animal["recording_error"] or "null"))
             if error is None or error["stage"] != "conflict":
                 pending_saves = True
-            if error:
+            if error and outcome is None:
                 outcome = {"error": error["message"]}
+        if animal["localized_evidence"] is None and not implementation_matches:
+            steps.append("finalizing localized evidence")
         rows.append({"animal_id": animal["id"], "request_id": animal["request_id"],
                      "box": normalize_box(_detection(animal).box, size),
                      "detector_confidence": animal["detector_confidence"],
                      "evidence": evidence, "provisional": provisional, "outcome": outcome})
+    if steps and not implementation_matches:
+        setup_error = "Unfinished inference requires the original implementation."
+        steps = []
     if pending_saves or save_error:
         steps.append("saving the submission")
     return {"submission_id": submission_id, "whole": whole, "animals": rows,
@@ -517,8 +526,12 @@ def _v2_entry(store, observations, submission_id, discovery, new_outcomes, recor
             "has_location": session["latitude"] is not None}
 
 
-def read_v2(observations, experience, submission_id):
+def read_v2(observations, experience, submission_id, *, historical=False):
     store = IdentificationStore(observations)
-    session, _ = store.snapshot(submission_id)
+    session, animals = store.snapshot(submission_id)
+    if (historical and experience == "discovery" and session is not None
+            and session["user_id"] == observations.user_id
+            and not session["scope"].startswith("v2-")):
+        return _historical_entry(store, observations, session, animals)
     _check_session(session, observations, experience)
-    return _v2_entry(store, observations, submission_id, experience == "discovery", {}, {})
+    return _v2_entry(store, observations, submission_id, experience == "discovery", {})

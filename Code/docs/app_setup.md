@@ -7,7 +7,16 @@ WildQuest recognizes 25 supported wildlife species from the Washington, D.C., Ma
 | Photo Identification | Gallery upload | Detector-free ConvNeXt-Small 384 suggestion, calibrated confidence, alternatives and abstention. Saved separately from the journal. |
 | Wildlife Discovery | Camera capture | MegaDetector V6 boxes and localized ConvNeXt suggestions, plus a separate whole-image result. Localized observations enter the journal as pending verification with zero XP. |
 
-Collection, History and Profile use the existing observation and XP records. Only verified observations count toward a species discovery. Confidence acceptance describes model output. Unsupported species and photographs without wildlife can still receive confident suggestions.
+Review connects camera captures to the journal, collection and XP. Unsupported species and photographs without wildlife can receive confident model suggestions, so every discovery starts pending.
+
+## Review a discovery
+
+1. Submit a camera capture in **Wildlife Discovery**. Keep the photo if you want to approve a localized observation later.
+2. Open the animal’s **Review observation** button or choose **Review** in the sidebar. Inspect the capture, highlighted animal, padded crop and model evidence.
+3. Approve the suggested species, choose a different supported species and give a reason, or reject with a category and reason. A missing original capture allows rejection or leaving the observation pending.
+4. Check the decision and XP in **History**. **Collection** and **Profile** update from the committed verified species and XP ledger.
+
+Review decisions belong to the shared local profile for this installation. Demo and real observations, photos and rewards use separate journals.
 
 ## Install and run
 
@@ -72,7 +81,7 @@ Discovery records EXIF capture time when usable and otherwise uses the submissio
 
 | Local data | Contents |
 |---|---|
-| `wildquest.db` / `demo.db` | Observations, encounter links, XP ledger, inference sessions and model provenance |
+| `wildquest.db` / `demo.db` | Observations, review decisions, encounter links, XP ledger, inference sessions and model provenance |
 | `photos/` / `demo_photos/` | Lossless oriented PNG captures with photo metadata removed when retention is enabled. Older retained JPEGs are still readable. |
 | `profile.json` | Stable local profile ID |
 

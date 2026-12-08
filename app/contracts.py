@@ -196,11 +196,4 @@ def evidence_guesses(evidence, scope):
     top3 = evidence["classification"]["top3"]
     if len(top3) != TOP_K:
         raise ResponseError("Evidence needs three ranked suggestions")
-    ranked = tuple(_guess(item, "suggestion") for item in top3)
-    probabilities = evidence["classification"]["probabilities"]
-    ranked_ids = {guess.class_id for guess in ranked}
-    fourth = max((class_id for class_id in range(len(SPECIES)) if class_id not in ranked_ids),
-                 key=probabilities.__getitem__)
-    return ranked[0], (*ranked[1:], _guess(
-        {"class_id": fourth, "confidence": probabilities[fourth]}, "suggestion",
-    ))
+    return tuple(_guess(item, "suggestion") for item in top3)

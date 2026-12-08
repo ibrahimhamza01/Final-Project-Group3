@@ -28,7 +28,7 @@ from app.species import SPECIES
 from wildquest.detection import Detection
 from wildquest.gamification import ObservationService
 from wildquest.inference import ClassificationResult, InferencePipeline, SpeciesPrediction
-from wildquest.observations import RequestConflictError
+from wildquest.observations import ObservationEvent, RequestConflictError
 
 NOW = datetime(2025, 11, 25, 12, tzinfo=timezone.utc)
 RULES = REPO_ROOT / "Code/configs/gamification.json"
@@ -90,6 +90,19 @@ def fake_provider(detector, classifier):
     return RealInferenceProvider(InferencePipeline(detector, classifier))
 
 
+class HistoricalFixtureJournal(ObservationProvider):
+    """Generate historical records through the standalone service for legacy regression cases."""
+
+    def record_event(self, event):
+        event = ObservationEvent.from_dict(event, len(SPECIES))
+        with self._service() as service:
+            result = service.record(event)
+            canonical = service.store.get_by_request_id(event.request_id)
+            self._check_event(event, result.observation, canonical.id if canonical else None)
+            return self._outcome(result.observation, result.outcome.value, result.xp_awarded,
+                                 result.new_species, result.total_xp)
+
+
 class TestIdentificationSessions(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -100,7 +113,7 @@ class TestIdentificationSessions(unittest.TestCase):
         self.data = fake_photo()
 
     def journal(self, path=None, *, user="alex", is_mock=False):
-        return ObservationProvider(path or self.db, RULES, user, is_mock=is_mock)
+        return HistoricalFixtureJournal(path or self.db, RULES, user, is_mock=is_mock)
 
     def process(self, factory, observations=None, *, data=None, **kwargs):
         data = self.data if data is None else data
@@ -497,7 +510,7 @@ class TestIdentificationSessions(unittest.TestCase):
         self.assertEqual(provider.history(), original)
         self.assertEqual(provider.summary()["total_xp"], 100)
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
             self.assertEqual(db.execute("SELECT count(*) FROM identification_sessions").fetchone(), (0,))
 
     def test_mock_scenarios_and_real_database_remain_isolated(self):

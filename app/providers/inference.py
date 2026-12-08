@@ -2,7 +2,31 @@
 
 from dataclasses import asdict
 from functools import cached_property
+from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
+from platform import python_version
+
+from app import REPO_ROOT
+
+
+def _implementation_digest():
+    """Fingerprint the source involved in producing and persisting V2 evidence."""
+    code = "Code/src/wildquest/"
+    paths = (
+        "app/providers/inference.py", "app/identification_sessions.py", "app/render.py",
+        "app/mock_data/__init__.py", code + "evaluation/pipeline_validation.py",
+        *(code + f"classifier/{name}.py" for name in ("backbones", "preprocessing", "model")),
+        *(code + f"detection/{name}.py" for name in ("crops", "megadetector")),
+        *(code + f"inference/{name}.py" for name in
+          ("adaptive", "checkpoint_classifier", "classifier", "model_artifacts", "pipeline", "v2")),
+    )
+    digest = sha256()
+    for path in paths:
+        digest.update(path.encode() + b"\0" + sha256((REPO_ROOT / path).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+INFERENCE_IMPLEMENTATION = _implementation_digest()
 
 STAGE_LABELS = {
     "input": "The photo could not be read",
@@ -145,7 +169,6 @@ def _package_versions(packages):
 
 def v2_provenance(config, experience, scenario):
     """Resolve the effective policy without opening either model artifact."""
-    from app import REPO_ROOT
     from app.species import SPECIES
     from wildquest.inference.adaptive import AdaptivePolicy
     from wildquest.inference.v2 import load_v2_config
@@ -156,20 +179,21 @@ def v2_provenance(config, experience, scenario):
     provenance = {
         "provider": "v2-demo" if config.is_mock else "v2",
         "evidence_version": 1,
+        "implementation_sha256": INFERENCE_IMPLEMENTATION,
         "mode": settings["mode"],
         "config": f"Code/configs/{name}",
         "policy": asdict(AdaptivePolicy(**settings["policy"])),
         "species": [item.scientific_name for item in SPECIES],
+        "runtime": {"python": python_version(), **_package_versions(("Pillow",))},
     }
     if config.is_mock:
-        from hashlib import sha256
         from app.mock_data import DATA_DIR
 
         provenance.update(scenario=scenario, fixture_sha256=sha256(
             (DATA_DIR / "sample_responses.json").read_bytes()).hexdigest())
         return provenance
 
-    provenance["runtime"] = _package_versions(("torch", "torchvision", "Pillow"))
+    provenance["runtime"].update(_package_versions(("torch", "torchvision")))
     provenance["classifier"] = {
         **settings["classifier"], "device": config.classifier_device,
         "checkpoint": str((REPO_ROOT / (config.checkpoint or settings["checkpoint"])).resolve()),

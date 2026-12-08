@@ -16,8 +16,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image
-from wildquest.observations import ObservationError, RequestConflictError
-from wildquest.observations.models import ObservationEvent
+from wildquest.observations import ObservationError, RequestConflictError, Status
+from wildquest.observations.models import DISCOVERY_REQUEST_PREFIX, ObservationEvent
 
 from app.species import SPECIES
 
@@ -143,20 +143,28 @@ class ObservationProvider:
 
     def record_event(self, event):
         """Record the exact persisted event and preserve request conflicts."""
-        event = ObservationEvent.from_dict(event, len(SPECIES))
-        if event.user_id != self.user_id:
+        parsed = ObservationEvent.from_dict(event, len(SPECIES))
+        if parsed.user_id != self.user_id:
             raise RequestConflictError("Observation belongs to a different profile.")
+        if not parsed.request_id.startswith(DISCOVERY_REQUEST_PREFIX):
+            existing = self.recorded_event(event)
+            if existing is None:
+                raise RequestConflictError("New observations must come from Wildlife Discovery.")
+            return existing
+        from app.identification_store import IdentificationStore
+
+        IdentificationStore(self)  # Install the persisted-evidence guard, including on an empty journal.
         with self._service() as service:
-            result = service.record(event)
-            canonical = service.store.get_by_request_id(event.request_id)
-            self._check_event(event, result.observation, canonical.id if canonical else None)
+            result = service.record(parsed)
+            canonical = service.store.get_by_request_id(parsed.request_id)
+            self._check_event(parsed, result.observation, canonical.id if canonical else None)
             return self._outcome(result.observation, result.outcome.value, result.xp_awarded,
                                  result.new_species, result.total_xp)
 
-    def recorded_event(self, event, observation_id=None):
+    def recorded_event(self, event, observation_id=None, *, show_award=False):
         """Find a committed event, or validate an existing link by ID."""
         event = ObservationEvent.from_dict(event, len(SPECIES))
-        with self._service() as service:
+        with self._service() as service, service.store.transaction(write=False):
             if event.user_id != self.user_id:
                 raise RequestConflictError("Observation belongs to a different profile.")
             observation = service.store.get_by_request_id(event.request_id)
@@ -165,6 +173,11 @@ class ObservationProvider:
                     return None
                 observation_id = observation.id
             self._check_event(event, observation, observation_id)
+            if show_award:
+                outcome, points = self._journal_reward(
+                    observation, service.store.award_for_observation(observation_id))
+                return self._outcome(observation, outcome, points, outcome == "FIRST_DISCOVERY",
+                                     service.total_xp(self.user_id))
             return self._outcome(observation, "DUPLICATE_REQUEST", 0, False,
                                  service.total_xp(self.user_id))
 
@@ -189,64 +202,81 @@ class ObservationProvider:
         ]
         if len({event.request_id for event in events}) != len(events):
             raise RequestConflictError("Two animals use the same legacy request ID.")
-        prefix, _ = legacy_request_range(self.user_id, fingerprint)
-        with self._service() as service:
-            existing = {row.request_id: row for row in service.history(self.user_id, None)
-                        if row.request_id.startswith(prefix)}
-            if existing and any(
-                    event.request_id not in existing
-                    or not existing[event.request_id].same_payload(event) for event in events):
-                raise RequestConflictError("This legacy photo has a different or incomplete "
-                                           "observation payload and cannot be safely retried.")
+        with self._service() as service, service.store.transaction(write=False):
             outcomes = []
-            for index, event in enumerate(events):
-                result = service.record(event)
-                outcome = self._outcome(result.observation, result.outcome.value, result.xp_awarded,
-                                        result.new_species, result.total_xp)
-                outcomes.append(dict(outcome, index=index))
             total = service.total_xp(self.user_id)
-        for outcome in outcomes:
-            outcome["total_xp"] = total
+            for index, event in enumerate(events):
+                observation = service.store.get_by_request_id(event.request_id)
+                if observation is None or not observation.same_payload(event):
+                    raise RequestConflictError("Only matching, previously recorded legacy observations "
+                                               "can be replayed.")
+                outcomes.append(dict(self._outcome(observation, "DUPLICATE_REQUEST", 0, False, total),
+                                     index=index))
         return outcomes
+
+    def review(self, observation_id, decision, photo_dir, *, corrected_class_id=None, reason=None):
+        from app.identification_store import IdentificationStore
+        from app.photos import load_review_photo
+
+        store = IdentificationStore(self)
+
+        def check_evidence(observation):
+            capture = store.review_capture(self.user_id, observation.request_id, observation.id)
+            load_review_photo(photo_dir, capture)
+            return True
+
+        with self._service() as service:
+            return service.review(observation_id, decision, reviewer_id=self.user_id,
+                                  corrected_class_id=corrected_class_id, reason=reason,
+                                  check_evidence=check_evidence)
 
     @staticmethod
     def _outcome(observation, outcome, xp, new_species, total_xp):
         return {"request_id": observation.request_id, "observation_id": observation.id,
                 "status": observation.status.value, "outcome": outcome, "xp_awarded": xp,
                 "new_species": new_species, "class_id": observation.class_id, "total_xp": total_xp,
+                "verified_class_id": observation.verified_class_id,
+                "review_decision": observation.review_decision,
                 "reason": None if xp else ZERO_XP_REASONS.get(outcome), "error": None}
+
+    @staticmethod
+    def _journal_reward(observation, award):
+        if award:
+            return award["reason"], award["points"]
+        if observation.review_outcome:
+            return observation.review_outcome.value, 0
+        if observation.status is Status.NEEDS_REVIEW:
+            return "PENDING_REVIEW", 0
+        if observation.status is Status.REJECTED:
+            return "REJECTED", 0
+        return "NO_XP", 0  # historical verified row without recorded outcome
 
     # ----- reads ------------------------------------------------------------------
 
     def summary(self):
-        with self._service() as service:
+        with self._service() as service, service.store.transaction(write=False):
             return service.summary(self.user_id)
 
     def collection(self):
         with self._service() as service:
             return service.collection(self.user_id)
 
+    def progress(self):
+        with self._service() as service, service.store.transaction(write=False):
+            collection = service.collection(self.user_id)
+            summary = service.summary(self.user_id)
+        return collection, summary
+
     def history(self, limit=None, status=None):
         """Observations, newest first, each with the XP it earned and why."""
-        from wildquest.observations import Status
-
-        with self._service() as service:
+        with self._service() as service, service.store.transaction(write=False):
             observations = service.history(self.user_id, limit,
                                            Status(status) if status else None)
             awards = {row["observation_id"]: row for row in service.xp_history(self.user_id)}
         rows = []
         for observation in observations:
-            row = observation.to_dict()
-            award = awards.get(observation.id)
-            if award:
-                row["outcome"], row["xp_awarded"] = award["reason"], award["points"]
-            elif observation.status.value == "NEEDS_REVIEW":
-                row["outcome"], row["xp_awarded"] = "PENDING_REVIEW", 0
-            elif observation.status.value == "REJECTED":
-                row["outcome"], row["xp_awarded"] = "REJECTED", 0
-            else:
-                row["outcome"], row["xp_awarded"] = "NO_XP", 0  # repeat encounter or daily cap
-            rows.append(row)
+            outcome, points = self._journal_reward(observation, awards.get(observation.id))
+            rows.append(dict(observation.to_dict(), outcome=outcome, xp_awarded=points))
         return rows
 
 

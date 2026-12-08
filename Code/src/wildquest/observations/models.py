@@ -33,6 +33,17 @@ class Status(str, Enum):
     REJECTED = "REJECTED"          # reviewed and rejected: never earns XP
 
 
+class ReviewDecision(str, Enum):
+    APPROVE = "APPROVE"
+    CORRECT_AND_APPROVE = "CORRECT_AND_APPROVE"
+    REJECT_UNSUPPORTED = "REJECT_UNSUPPORTED"
+    REJECT_INVALID = "REJECT_INVALID"
+
+    @property
+    def approves(self) -> bool:
+        return self in (self.APPROVE, self.CORRECT_AND_APPROVE)
+
+
 class XPOutcome(str, Enum):
     FIRST_DISCOVERY = "FIRST_DISCOVERY"          # first verified sighting of a species
     NEW_ENCOUNTER = "NEW_ENCOUNTER"              # verified sighting outside any earlier encounter
@@ -185,6 +196,12 @@ class Observation:
     created_at: datetime
     reviewed_at: Optional[datetime]
     requires_verification: bool = False
+    verified_class_id: Optional[int] = None
+    verified_species: Optional[str] = None
+    reviewer_id: Optional[str] = None
+    review_decision: Optional[ReviewDecision] = None
+    review_reason: Optional[str] = None
+    review_outcome: Optional[XPOutcome] = None
 
     @property
     def has_location(self) -> bool:
@@ -199,6 +216,9 @@ class Observation:
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
         data["status"] = self.status.value
+        for key in ("review_decision", "review_outcome"):
+            if data[key] is not None:
+                data[key] = data[key].value
         for key in ("observed_at", "created_at", "reviewed_at"):
             if data[key] is not None:
                 data[key] = to_utc_text(data[key])

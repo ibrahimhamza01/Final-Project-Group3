@@ -20,6 +20,8 @@ OUTCOME_LABELS = {"FIRST_DISCOVERY": "New species discovered", "NEW_ENCOUNTER": 
                   "PENDING_REVIEW": "Pending verification", "REJECTED": "Rejected",
                   "DUPLICATE_REQUEST": "Already recorded",
                   "NO_XP": "No XP (repeat encounter or daily limit)"}
+REVIEW_LABELS = {"APPROVE": "Approved suggestion", "CORRECT_AND_APPROVE": "Corrected and approved",
+                 "REJECT_UNSUPPORTED": "Unsupported species", "REJECT_INVALID": "Invalid or unidentifiable"}
 
 _CSS = """
 <style>

@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-from app.components import nice_time, page_header, pct, status_badge
+from app.components import REVIEW_LABELS, nice_time, page_header, pct, status_badge, xp_text
 from app.contracts import evidence_guesses
 from app.identification_sessions import process_v2, read_v2
 from app.identification_store import IdentificationStore
@@ -20,8 +20,9 @@ REASONS = {"low_confidence": "Low confidence", "small_class_margin": "Similar sc
 
 def _details():
     with st.expander("Observation details (optional)"):
-        keep = st.checkbox("Keep a copy for History and restart recovery", value=True, key="keep",
-                           help="Saves the oriented capture locally, with photo metadata removed.")
+        keep = st.checkbox("Keep a copy for review, History and restart recovery", value=True, key="keep",
+                           help="Approval requires the saved capture. WildQuest stores it locally "
+                                "with photo metadata removed.")
         left, right = st.columns(2)
         latitude = left.number_input("Latitude", min_value=-90.0, max_value=90.0, value=None,
                                      format="%.5f", key="lat")
@@ -30,8 +31,9 @@ def _details():
     return latitude, longitude, keep
 
 
-def _suggestion(evidence, scope, *, heading=None):
-    best, alternatives = evidence_guesses(evidence, scope)
+def render_suggestion(evidence, scope, *, heading=None, show_top=False):
+    top = evidence_guesses(evidence, scope)
+    best = top[0]
     if heading:
         st.markdown(f"**{heading}**")
     st.markdown(f"**Suggested species · {best.common_name}**")
@@ -42,9 +44,9 @@ def _suggestion(evidence, scope, *, heading=None):
         st.warning(f"Model abstained · {reasons}.")
     else:
         st.caption("Meets the model’s confidence policy.")
-    with st.expander("Top 3 alternatives", expanded=scope == "whole_image"):
+    with st.expander("Top 3 predictions", expanded=show_top or scope == "whole_image"):
         st.table([{"Species": guess.common_name, "Scientific name": guess.scientific_name,
-                   "Confidence": pct(guess.confidence)} for guess in alternatives])
+                   "Confidence": pct(guess.confidence)} for guess in top])
 
 
 def _legacy(entry):
@@ -60,6 +62,11 @@ def _legacy(entry):
                     + (f" · {status_badge(status)}" if status else ""), unsafe_allow_html=True)
         if outcome.get("error"):
             st.error(outcome["error"])
+
+
+def _open_review(observation_id):
+    st.session_state["review_target"] = observation_id
+    st.session_state["page"] = "Review"
 
 
 def _results(entry, image, discovery, *, key, can_retry):
@@ -101,7 +108,7 @@ def _results(entry, image, discovery, *, key, can_retry):
                     st.markdown(f"<span style='color:{box_color(index)}'>■</span> "
                                 f"**Animal {index + 1}**", unsafe_allow_html=True)
                     if animal["evidence"]:
-                        _suggestion(animal["evidence"], "localized")
+                        render_suggestion(animal["evidence"], "localized")
                     else:
                         st.warning("Species classification is unfinished.")
                     if animal["provisional"]:
@@ -111,13 +118,23 @@ def _results(entry, image, discovery, *, key, can_retry):
                         if outcome.get("error"):
                             st.error(outcome["error"])
                         else:
-                            st.markdown(f"{status_badge(outcome['status'])}"
-                                        + (" · 0 XP" if outcome["status"] == "NEEDS_REVIEW" else ""),
-                                        unsafe_allow_html=True)
+                            st.markdown(status_badge(outcome["status"]), unsafe_allow_html=True)
+                            verified = outcome["verified_class_id"]
+                            if verified is not None:
+                                st.markdown(f"**Verified species · {SPECIES[verified].common_name}**")
+                            decision = outcome["review_decision"]
+                            if decision:
+                                st.caption(REVIEW_LABELS[decision])
+                            st.markdown(xp_text(outcome))
+                            if outcome["status"] == "NEEDS_REVIEW":
+                                observation_id = outcome["observation_id"]
+                                st.button("Review observation", key=f"review:{key}:{observation_id}",
+                                          on_click=_open_review, args=(observation_id,))
                     st.caption(f"Animal detector confidence {pct(animal['detector_confidence'])}")
 
         if entry["whole"]:
-            _suggestion(entry["whole"], "whole_image", heading="Whole-image suggestion" if discovery else None)
+            render_suggestion(entry["whole"], "whole_image",
+                              heading="Whole-image suggestion" if discovery else None)
             if discovery:
                 st.caption("Photo-level evidence. A journal entry requires a localized animal.")
         if entry["retry_steps"]:
@@ -202,8 +219,19 @@ def render(config, observations, scenario, get_inference, *, discovery=False):
         button = "Submit discovery" if discovery else "Identify photo"
         if not right.button(button, type="primary", key=f"submit:{experience}"):
             return
-    elif not _results(saved[1], image, discovery, key=experience, can_retry=True):
-        return
+    else:
+        entry = saved[1]
+        if entry.get("submission_id") and not entry.get("legacy_session"):
+            current = read_v2(observations, experience, entry["submission_id"])
+            for field in ("setup_error", "save_error"):
+                if current["retry_steps"] and entry.get(field) and not current[field]:
+                    current[field] = entry[field]
+            entry = current
+            st.session_state[state_key] = (key, entry)
+        elif entry.get("legacy_session"):
+            entry = read_v2(observations, experience, entry["submission_id"], historical=True)
+        if not _results(entry, image, discovery, key=experience, can_retry=True):
+            return
 
     entry = _run(config, observations, get_inference, experience, data=data, image=image,
                  filename=photo.name, scenario=scenario, latitude=latitude, longitude=longitude,

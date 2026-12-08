@@ -1,20 +1,21 @@
 # Observation Storage, XP and Encounter Deduplication
 
-The gamification backend records each classified animal as an observation, builds the user's 25-species collection, and awards XP without allowing repeat photos of the same animal to farm points. It uses only the Python standard library (`sqlite3`). It needs no model, detector, UI, or network service.
+The gamification backend records classified animals, builds the user's 25-species collection, and deduplicates XP for repeat sightings. Its core uses SQLite and the Python standard library. The Streamlit app supplies the original-photo check for discovery approvals.
 
 | Package | Contents |
 |---|---|
-| `wildquest.observations` | `ObservationEvent` (input validation), `Observation`, `RecordResult`, `Status`, `XPOutcome`, `ObservationStore` (SQLite) |
+| `wildquest.observations` | `ObservationEvent`, `Observation`, `RecordResult`, `Status`, `ReviewDecision`, `XPOutcome`, `ObservationStore` (SQLite) |
 | `wildquest.gamification` | `GamificationConfig`, pure encounter rules (`is_same_encounter`, `haversine_m`), `ObservationService` (the API) |
 
 Rules are configured in `Code/configs/gamification.json`.
 
 ## Quick start
 
-Run from the repository root with `Code/src` on `PYTHONPATH`:
+Run this standalone example from the repository root with `Code/src` on `PYTHONPATH`. The app records discoveries through its persisted animal events.
 
 ```python
 from wildquest.gamification import ObservationService
+from wildquest.observations import ReviewDecision
 
 with ObservationService("outputs/observations/wildquest.db") as service:
     result = service.record({
@@ -25,8 +26,10 @@ with ObservationService("outputs/observations/wildquest.db") as service:
         "observed_at": "2026-11-20T14:05:00Z",
         "latitude": 38.8996, "longitude": -77.0490,   # optional, both or neither
         "image_ref": "uploads/7f3c.jpg",               # optional
+        "requires_verification": True,
     })
-    print(result.to_dict())   # outcome, xp_awarded, total_xp, new_species, observation
+    result = service.review(result.observation.id, ReviewDecision.APPROVE, reviewer_id="ege")
+    print(result.to_dict())
     print(service.summary("ege"))
     print(service.collection("ege")["discovered"])
 ```
@@ -48,7 +51,7 @@ The database file and its folder are created on first use. `outputs/` is ignored
 
 Invalid events raise `ObservationError` with a message naming the field.
 
-The V2 app queues one immutable event per finalized localized animal, using its suggested class and calibrated confidence. Detector metadata, crop coordinates and raw scores live in the app session tables. Photo-level suggestions are stored outside the journal. [Streamlit session persistence](app_integration.md)
+The app queues one immutable event per finalized localized animal, using its suggested class and calibrated confidence. The animal ID, boxes, raw scores, top three and model provenance live in the app session tables. Photo-level suggestions are stored outside the journal. [Streamlit session persistence](app_integration.md)
 
 ## Rules
 
@@ -56,13 +59,13 @@ The V2 app queues one immutable event per finalized localized animal, using its 
 
 | Status | When | XP |
 |---|---|---|
-| `VERIFIED` | Explicit approval, or legacy threshold for events that permit automatic verification | Eligible |
-| `NEEDS_REVIEW` | V2 discovery, or legacy confidence below the review threshold | None until approved |
-| `REJECTED` | Rejected by `review()` | Never |
+| `VERIFIED` | Local reviewer approved the original or a corrected species. Historical legacy records may be threshold-verified. | Eligible |
+| `NEEDS_REVIEW` | Every new discovery begins here. | None until approved |
+| `REJECTED` | Reviewer marked the observation unsupported, invalid or unidentifiable. | None |
 
-`service.review(observation_id, approve=True|False)` decides a `NEEDS_REVIEW` observation. Approval applies the normal XP rules at review time. Repeating the same decision is a no-op. Reversing a decision, including rejecting an auto-verified observation, raises `ObservationError`. Awarded XP is never revoked.
+`service.review(observation_id, decision, reviewer_id=..., corrected_class_id=..., reason=...)` accepts `APPROVE`, `CORRECT_AND_APPROVE`, `REJECT_UNSUPPORTED` or `REJECT_INVALID`. The reviewer ID must match the local profile that owns the observation. Corrections require a different supported class and a reason. Rejections require a reason and have an empty final species. The app supplies the retained-photo check when approving a discovery. A retry with the same reviewer, decision, species and reason returns `DUPLICATE_REQUEST` with zero newly awarded XP. Any conflicting terminal decision raises `ObservationError`.
 
-V2 confidence acceptance is determined by the selected inference policy and has no effect on observation verification. The app saves all new V2 observations as pending. The existing service retains its legacy confidence behavior for historical callers.
+The original `class_id`, `species`, and `confidence` always describe the model prediction. `verified_class_id` and `verified_species` are populated only for verified records. Historical verified records use their original class and retain their old status, timestamp and awards. Local self-review is a journal action under a trusted profile ID. The standalone service retains the legacy confidence threshold for reproduction using an explicit legacy event in a separate journal. The app’s legacy writer can only replay existing requests.
 
 ### Encounters
 
@@ -73,7 +76,7 @@ An **encounter** is one real-world sighting of an animal. A new verified observa
 
 If either observation has no location, only the time rule applies. Leaving out GPS therefore cannot earn extra XP.
 
-Observations in the same encounter share `encounter_id`, the ID of the encounter's first observation. Matching works in both directions in time, so photos uploaded out of order are handled.
+Matching uses the final verified species and the original capture time and location. Observations in the same encounter share the ID of its first verified observation. Matching works in both time directions. Multiple detections remain distinct observations. Two animals verified as the same species in the same photo share a reward encounter under the existing heuristic. Different verified species can each earn a discovery. The first verified observation earns the discovery for that species, regardless of capture order. A later-approved sighting that matches more than one encounter uses the closest qualifying observation in time, with ties resolved by ID. Existing encounter IDs and awards are retained.
 
 ### XP
 
@@ -88,7 +91,7 @@ Each verified observation gets one outcome:
 
 The other outcomes are `PENDING_REVIEW`, `REJECTED`, and `DUPLICATE_REQUEST`.
 
-A user's first verified observation of a species marks it as discovered, whether verified automatically or approved through review. With `first_discovery_xp = 0`, it still returns `FIRST_DISCOVERY` with `new_species = True` and appears in the collection. The XP ledger records only positive awards.
+A user's first verified observation of a species marks it as discovered. With `first_discovery_xp = 0`, it still returns `FIRST_DISCOVERY` with `new_species = True` and appears in the collection. The XP ledger records positive awards. New reviews also persist the outcome so History can distinguish a same-encounter result, a daily-limit result and a configured zero-point discovery.
 
 The daily cap counts positive `NEW_ENCOUNTER` awards by **server time** (UTC day). Photo timestamps come from the client and could be back-dated to spread one animal across many fake encounters. With `encounter_xp = 0`, distinct encounters of a discovered species return `NEW_ENCOUNTER` with zero XP and use none of the award quota.
 
@@ -97,9 +100,9 @@ The daily cap counts positive `NEW_ENCOUNTER` awards by **server time** (UTC day
 - **Retried `request_id` with the same payload:** returns `DUPLICATE_REQUEST` with the original observation and `xp_awarded = 0`. Nothing new is stored, so clients can safely retry after timeouts.
 - **Reused `request_id` with a different payload:** raises `RequestConflictError`.
 - **Database guarantees:**
-  - every check-and-award sequence runs in a `BEGIN IMMEDIATE` transaction, so concurrent processes cannot award twice
-  - `xp_awards.observation_id` is `UNIQUE`
-  - a partial unique index allows only one `FIRST_DISCOVERY` award per user and species
+  - `BEGIN IMMEDIATE` serializes checks, the terminal decision, encounter assignment and the XP insert. A failed write rolls all of them back.
+  - `xp_awards.observation_id` is unique and the ledger requires a matching verified species and profile.
+  - A partial unique index allows one positive `FIRST_DISCOVERY` award per user and species.
 
 ## Reading data
 
@@ -114,16 +117,16 @@ The daily cap counts positive `NEW_ENCOUNTER` awards by **server time** (UTC day
 
 `Observation.to_dict()` and `RecordResult.to_dict()` return JSON-ready dicts for the UI.
 
-A species counts as discovered only after a verified observation. Pending observations appear in `pending_review`.
+A species counts as discovered after verification. Pending counts are grouped by the suggestion. Verified counts and encounter totals use the final species. `best_confidence` only summarizes original model predictions for verified sightings where the suggested species matches the final species.
 
 ## Storage
 
-The SQLite schema uses `PRAGMA user_version`. Version 2 adds the verification requirement and rejects initial verified discovery inserts and XP inserts for unverified observations. The migration preserves existing observation IDs and awards.
+The SQLite journal uses `PRAGMA user_version`. Version 3 adds review fields and an index for effective verified species while preserving existing IDs, statuses, timestamps, encounters and awards. Triggers protect the original request, terminal reviews and ledger. The app's separate session schema also migrates to version 3 and protects committed V2 inference evidence. Both schemas apply additive migrations in SQLite write transactions.
 
 | Table | Contents |
 |---|---|
-| `observations` | One row per event: IDs, class, confidence, UTC timestamps, optional location, status, `encounter_id`, `created_at` / `reviewed_at` |
-| `xp_awards` | Append-only ledger: `observation_id`, `reason`, `points`, `awarded_at`. Total XP is the sum of this table |
+| `observations` | Original request and suggestion with UTC timestamps, optional location, status and encounter ID. New reviews add reviewer ID, decision, reason, outcome and final class ID. |
+| `xp_awards` | Append-only ledger with observation ID, profile, verified class, reward reason, points and award time. Total XP is the sum of the positive awards. |
 
 CHECK constraints repeat the main validation rules in the database.
 

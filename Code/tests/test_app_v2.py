@@ -28,7 +28,7 @@ from app.species import SPECIES
 from wildquest.detection import Detection
 from wildquest.gamification import ObservationService
 from wildquest.inference.adaptive import AdaptivePipeline, AdaptivePolicy, rank_probabilities
-from wildquest.observations import ObservationError, RequestConflictError
+from wildquest.observations import ObservationError, RequestConflictError, ReviewDecision
 from wildquest.observations.models import to_utc_text
 from wildquest.observations.store import SCHEMA as JOURNAL_V1
 
@@ -228,7 +228,7 @@ class V2Sessions(unittest.TestCase):
         renewed = process_v2(self.config, self.journal(), unavailable, "discovery",
                              submission_id=row["id"])
         unavailable.assert_not_called()
-        self.assertEqual(renewed["animals"][0]["outcome"]["outcome"], "DUPLICATE_REQUEST")
+        self.assertEqual(renewed["animals"][0]["outcome"]["outcome"], "PENDING_REVIEW")
         after = store.snapshot(row["id"])[1][0]
         self.assertEqual(after["event"], before["event"])
         self.assertEqual(after["localized_evidence"], before["localized_evidence"])
@@ -248,6 +248,77 @@ class V2Sessions(unittest.TestCase):
         self.assertEqual(renewed["animals"][0]["evidence"]["source"], "fusion")
         self.assertEqual(renewed["retry_steps"], [])
         no_inference.assert_not_called()
+        self.assert_pending(1)
+
+    def test_implementation_upgrade_cannot_finalize_old_raw_evidence(self):
+        with patch.object(IdentificationStore, "save_classification", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.submit(keep_photo=True)
+        store = IdentificationStore(self.observations)
+        row, = store.recent("alex", "discovery")
+        session, animals = store.snapshot(row["id"])
+        with patch("app.identification_sessions.INFERENCE_IMPLEMENTATION", "new implementation"):
+            no_inference = Mock(side_effect=AssertionError("must not mix runtime implementations"))
+            restored = process_v2(self.config, self.journal(), no_inference, "discovery",
+                                  submission_id=row["id"])
+        no_inference.assert_not_called()
+        self.assertIn("original implementation", restored["setup_error"])
+        self.assertIsNotNone(restored["whole"])
+        self.assertIsNone(restored["animals"][0]["evidence"])
+        self.assertEqual(store.snapshot(row["id"])[1][0]["crop_raw"], animals[0]["crop_raw"])
+        self.assertIn("implementation_sha256", json.loads(session["provenance"]))
+        self.assert_pending(0)
+
+    def test_review_before_link_recovery_preserves_scoped_evidence_and_request(self):
+        with patch.object(IdentificationStore, "mark_recorded", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.submit(keep_photo=True, latitude=38.9, longitude=-77.0)
+        store = IdentificationStore(self.observations)
+        row, = store.recent("alex", "discovery")
+        session, (animal,) = store.snapshot(row["id"])
+        self.assertIsNone(animal["observation_id"])
+        observation, = self.observations.history()
+        self.observations.review(observation["id"], ReviewDecision.CORRECT_AND_APPROVE,
+                                 self.config.photo_dir, corrected_class_id=0, reason="Bill and plumage")
+        before_link = read_v2(self.journal(), "discovery", row["id"])
+        self.assertEqual(before_link["animals"][0]["outcome"]["verified_class_id"], 0)
+        self.assertEqual(before_link["animals"][0]["outcome"]["xp_awarded"], 100)
+        event = json.loads(animal["event"])
+        replay = self.observations.record_event(event)
+        self.assertEqual((replay["xp_awarded"], replay["verified_class_id"]), (0, 0))
+        no_inference = Mock(side_effect=AssertionError("already processed"))
+        restored = process_v2(self.config, self.journal(), no_inference, "discovery",
+                              submission_id=row["id"])
+        no_inference.assert_not_called()
+        restored_animal = restored["animals"][0]
+        self.assertEqual(restored_animal["evidence"], json.loads(animal["localized_evidence"]))
+        self.assertEqual(restored_animal["outcome"]["class_id"], event["class_id"])
+        self.assertEqual(restored_animal["outcome"]["verified_class_id"], 0)
+        self.assertEqual(restored_animal["outcome"]["xp_awarded"], 100)
+        after_session, (after_animal,) = store.snapshot(row["id"])
+        self.assertEqual(after_session["provenance"], session["provenance"])
+        for key in ("id", "box", "crop_box", "event", "predictions", "localized_evidence"):
+            self.assertEqual(after_animal[key], animal[key])
+        with closing(sqlite3.connect(self.config.db_path)) as db:
+            for mutation in (
+                "UPDATE identification_animals SET event = NULL",
+                "UPDATE identification_animals SET localized_evidence = NULL",
+                "UPDATE identification_sessions SET provenance = '{}'",
+                "UPDATE observations SET class_id = 0",
+                "UPDATE observations SET verified_class_id = 17",
+                "UPDATE xp_awards SET class_id = 17",
+            ):
+                with self.subTest(mutation=mutation), self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(mutation)
+        self.assertEqual(self.observations.summary()["total_xp"], 100)
+
+    def test_mismatched_retained_photo_cannot_be_approved(self):
+        entry = self.submit(keep_photo=True)
+        observation = entry["animals"][0]["outcome"]
+        Image.new("RGB", self.image.size, "green").save(self.config.photo_dir / entry["image_ref"])
+        with self.assertRaisesRegex(ObservationError, "differs from the original"):
+            self.observations.review(observation["observation_id"], ReviewDecision.APPROVE,
+                                     self.config.photo_dir)
         self.assert_pending(1)
 
     def test_concurrent_workers_use_one_canonical_plan_and_one_observation_per_animal(self):
@@ -283,7 +354,7 @@ class V2Sessions(unittest.TestCase):
         self.assert_pending(1)
 
     def test_service_and_database_require_pending_and_scoped_evidence(self):
-        self.submit()
+        self.submit(keep_photo=True)
         service = ObservationService(self.config.db_path)
         self.addCleanup(service.close)
         observation, = service.history("alex")
@@ -311,9 +382,17 @@ class V2Sessions(unittest.TestCase):
         with self.assertRaises(RequestConflictError):
             service.record(observation.to_dict() | {"confidence": .41})
         self.assert_pending(1)
-        # The existing explicit review API remains usable for a future reviewer workflow.
-        self.assertEqual(service.review(observation.id, approve=True).xp_awarded, 100)
-        self.assertEqual(service.review(observation.id, approve=True).xp_awarded, 0)
+        with self.assertRaisesRegex(ObservationError, "original animal photo"):
+            service.review(observation.id, ReviewDecision.APPROVE, reviewer_id="alex")
+        with self.assertRaisesRegex(ObservationError, "could not be verified"):
+            service.review(observation.id, ReviewDecision.APPROVE, reviewer_id="alex",
+                           check_evidence=lambda _: False)
+
+        def approve():
+            return self.observations.review(observation.id, ReviewDecision.APPROVE, self.config.photo_dir)
+
+        self.assertEqual(approve().xp_awarded, 100)
+        self.assertEqual(approve().xp_awarded, 0)
 
     def test_v1_migration_preserves_existing_observations_xp_and_sessions(self):
         fingerprint = photo_fingerprint(self.data)
@@ -353,8 +432,8 @@ class V2Sessions(unittest.TestCase):
                        submission_id="prior", data=self.data, image=self.image)
         self.detector_resource.assert_not_called()
         with closing(sqlite3.connect(self.config.db_path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
-            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (2,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (3,))
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
 

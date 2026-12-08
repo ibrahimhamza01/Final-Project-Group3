@@ -35,7 +35,7 @@ from app.species import SPECIES  # noqa: E402
 from app.views.collection import filter_species  # noqa: E402
 from app.views.history import filter_history, table_rows  # noqa: E402
 from app.views.profile import recent_discoveries  # noqa: E402
-from wildquest.observations import RequestConflictError  # noqa: E402
+from wildquest.observations import RequestConflictError, ReviewDecision  # noqa: E402
 
 try:
     from streamlit.testing.v1 import AppTest
@@ -82,6 +82,18 @@ def photo_bytes(color=(90, 120, 60), exif_time=None, offset=None):
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", exif=exif)
     return buffer.getvalue()
+
+
+def seed_legacy_photo(provider, fingerprint, detections, observed_at, **metadata):
+    with provider._service() as service:
+        results = [service.record({
+            "request_id": request_id(provider.user_id, fingerprint, animal.detection_index),
+            "user_id": provider.user_id, "class_id": animal.best.class_id,
+            "confidence": animal.best.confidence, "observed_at": observed_at, **metadata,
+        }) for animal in detections]
+        total = service.total_xp(provider.user_id)
+    return [provider._outcome(r.observation, r.outcome.value, r.xp_awarded, r.new_species, total)
+            for r in results]
 
 
 class FakeResult:
@@ -213,7 +225,7 @@ class TestStableDetectionIdentity(unittest.TestCase):
 
     def test_reordered_external_retry_conflicts_before_adding_an_unmatched_slot(self):
         first = self.parsed("partial", [pipeline_prediction(17, 0.95)], [crop_failure(0)])
-        original = self.provider.record_photo("photo", first.animals, NOW)[0]
+        original = seed_legacy_photo(self.provider, "photo", first.animals, NOW)[0]
         retry = self.parsed("ok", [pipeline_prediction(17, 0.95), pipeline_prediction(0, 0.90)])
         with self.assertRaises(RequestConflictError):
             self.provider.record_photo("photo", retry.animals, NOW)
@@ -227,7 +239,7 @@ class TestStableDetectionIdentity(unittest.TestCase):
             with self.subTest(saved=saved):
                 first = self.parsed("partial", [pipeline_prediction(saved, 0.90)],
                                     [crop_failure(failed)])
-                self.provider.record_photo(str(saved), first.animals, NOW)
+                seed_legacy_photo(self.provider, str(saved), first.animals, NOW)
                 retry = self.parsed("ok", [pipeline_prediction(0, 0.90), pipeline_prediction(17, 0.90)])
                 with self.assertRaises(RequestConflictError):
                     self.provider.record_photo(str(saved), retry.animals, NOW)
@@ -300,19 +312,19 @@ class TestObservations(unittest.TestCase):
         self.provider = ObservationProvider(self.db, self.config, "alex")
 
     def record(self, provider, photo, pairs, when, **kwargs):
-        return provider.record_photo(photo, animals(*pairs), when, **kwargs)
+        return seed_legacy_photo(provider, photo, animals(*pairs), when, **kwargs)
 
     def test_first_discovery_rerun_and_reupload_award_once(self):
         first = self.record(self.provider, "photo-a", [(17, 0.95)], NOW - timedelta(hours=1))[0]
         self.assertEqual((first["status"], first["outcome"], first["xp_awarded"]),
                          ("VERIFIED", "FIRST_DISCOVERY", 100))
         self.assertTrue(first["new_species"])
-        rerun = self.record(self.provider, "photo-a", [(17, 0.95)], NOW - timedelta(hours=1))[0]
+        rerun = self.provider.record_photo("photo-a", animals((17, 0.95)), NOW - timedelta(hours=1))[0]
         self.assertEqual((rerun["outcome"], rerun["xp_awarded"], rerun["total_xp"]),
                          ("DUPLICATE_REQUEST", 0, 100))
         self.assertIn("already recorded", rerun["reason"])
         with self.assertRaises(RequestConflictError):
-            self.record(self.provider, "photo-a", [(17, 0.95)], NOW)  # changed time
+            self.provider.record_photo("photo-a", animals((17, 0.95)), NOW)  # changed time
         self.assertEqual(self.provider.summary()["observations"], 1)
 
     def test_encounters_and_zero_xp_reasons(self):
@@ -341,11 +353,29 @@ class TestObservations(unittest.TestCase):
 
     def test_legacy_multiple_animals_and_exact_replay(self):
         first = self.record(self.provider, "pond", [(0, 0.9), (2, 0.9)], NOW)
-        retry = self.record(self.provider, "pond", [(0, 0.9), (2, 0.9)], NOW)
+        retry = self.provider.record_photo("pond", animals((0, 0.9), (2, 0.9)), NOW)
         self.assertEqual([o["outcome"] for o in retry], ["DUPLICATE_REQUEST", "DUPLICATE_REQUEST"])
         self.assertEqual(retry[-1]["total_xp"], 200)
         self.assertNotEqual(request_id("alex", "pond", 0), request_id("alex", "pond", 1))
         self.assertEqual(first[0]["total_xp"], 200)
+
+    def test_app_legacy_writes_are_replay_only(self):
+        with self.assertRaises(RequestConflictError):
+            self.provider.record_photo("new-photo", animals((0, 0.99)), NOW)
+        with self.assertRaises(RequestConflictError):
+            self.provider.record_event({
+                "request_id": "new-event", "user_id": "alex", "class_id": 0,
+                "confidence": .99, "observed_at": NOW,
+            })
+        self.assertEqual(self.provider.history(), [])
+        self.assertEqual(self.provider.summary()["total_xp"], 0)
+        seed_legacy_photo(self.provider, "old-photo", animals((0, 0.99)), NOW)
+        replay = self.provider.record_event({
+            "request_id": request_id("alex", "old-photo", 0), "user_id": "alex", "class_id": 0,
+            "confidence": .99, "observed_at": NOW,
+        })
+        self.assertEqual((replay["outcome"], replay["xp_awarded"], replay["total_xp"]),
+                         ("DUPLICATE_REQUEST", 0, 100))
 
     def test_location_is_optional_and_stored(self):
         self.record(self.provider, "p1", [(3, 0.9)], NOW)
@@ -487,7 +517,7 @@ class TestUiStates(unittest.TestCase):
         self.assertIn("Demo mode", self.text(at.info))
         self.assertEqual(at.file_uploader[0].label, "Upload a wildlife photo")
         self.assertFalse(at.camera_input)
-        self.assertEqual(len(at.sidebar.radio(key="page").options), 5)
+        self.assertIn("☑️  Review", at.sidebar.radio(key="page").options)
 
     def test_gallery_shows_suggestion_and_restores_without_journal_entries(self):
         at = self.submit(self.app(scenario="One animal"))
@@ -611,6 +641,64 @@ class TestUiStates(unittest.TestCase):
         self.submit(reopened, discovery=True, name="renamed.jpg")
         self.assertEqual(self.text(first.subheader), self.text(reopened.subheader))
         self.assertEqual(len(self.app(page="History").dataframe[0].value), 1)
+
+    def test_camera_review_correction_updates_every_view_without_inference(self):
+        discovery = self.capture()
+        entry = discovery.session_state["result:discovery"][1]
+        observation_id = entry["animals"][0]["outcome"]["observation_id"]
+        with patch.dict(os.environ, self.env), patch(
+                "app.views.identify.process_v2", side_effect=AssertionError("inference reran")):
+            reviewer = self.app(page="Review")
+            self.assertIn("Suggested species · Raccoon", self.text(reviewer.markdown))
+            self.assertEqual(reviewer.table[0].value["Species"][0], "Raccoon")
+            self.assertTrue(reviewer.json)
+            reviewer.radio(key=f"review_action:{observation_id}").set_value("correct").run()
+            reviewer.selectbox(key=f"review_species:{observation_id}").set_value(0).run()
+            self.assertTrue(reviewer.button(key=f"save_review:{observation_id}").proto.disabled)
+            reviewer.text_area(key=f"correction_reason:{observation_id}").set_value("Bill and plumage").run()
+            reviewer.button(key=f"save_review:{observation_id}").click().run()
+            self.assertFalse(reviewer.exception or reviewer.error)
+            self.assertIn("+100 XP", self.text(reviewer.success))
+            discovery.run()
+            self.assertFalse(discovery.exception or discovery.error)
+            text = self.text(discovery.markdown)
+            self.assertIn("Verified species · Mallard", text)
+            self.assertIn("Suggested species · Raccoon", text)
+            self.assertNotIn("Pending verification", text)
+            self.assertIn("+100 XP", text)
+            history = self.app(page="History").dataframe[0].value
+            self.assertEqual(history["Verified species"][0], "Mallard")
+            self.assertEqual(history["Model suggestion"][0], "Raccoon")
+            self.assertEqual(history["Reason"][0], "Bill and plumage")
+            self.assertEqual(history["XP"][0], 100)
+            collection = self.app(page="Collection")
+            self.assertEqual(collection.metric[0].value, "1/25")
+            self.assertIn("wq-locked'>Raccoon", self.text(collection.markdown))
+            profile = self.app(page="Profile")
+            self.assertEqual(profile.metric[0].value, "100")
+            self.assertIn("Mallard", self.text(profile.markdown))
+            real = self.app(self.env | {"WILDQUEST_MODE": "real"}, page="Profile")
+            self.assertEqual(real.metric[0].value, "0")
+
+    def test_review_requires_original_capture_and_allows_unsupported_rejection(self):
+        with patch.dict(os.environ, self.env):
+            at = self.app(page="Wildlife Discovery", scenario="One animal")
+            at.checkbox(key="keep").uncheck().run()
+            self.submit(at, discovery=True)
+            observation_id = at.session_state["result:discovery"][1]["animals"][0]["outcome"]["observation_id"]
+            at.button(key=f"review:discovery:{observation_id}").click().run()
+            self.assertEqual(at.sidebar.radio(key="page").value, "Review")
+            self.assertIn("original capture is unavailable", self.text(at.warning))
+            action = at.radio(key=f"review_action:{observation_id}")
+            self.assertEqual(action.options, ["Reject observation"])
+            action.set_value("reject").run()
+            self.assertFalse(any(widget.label == "Verified species" for widget in at.selectbox))
+            at.selectbox(key=f"review_category:{observation_id}").set_value(ReviewDecision.REJECT_UNSUPPORTED).run()
+            at.text_area(key=f"rejection_reason:{observation_id}").set_value("Outside the field guide").run()
+            at.button(key=f"save_review:{observation_id}").click().run()
+            self.assertFalse(at.exception or at.error)
+            self.assertIn("Observation rejected", self.text(at.success))
+            self.assertEqual(self.app(page="Profile").metric[0].value, "0")
 
     def test_photo_copy_failure_still_saves_the_observation(self):
         with patch("app.identification_sessions.save_photo", side_effect=OSError("disk full")):

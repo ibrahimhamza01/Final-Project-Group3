@@ -20,11 +20,11 @@ from app.providers.inference import (  # noqa: E402
     DetectorResource, V2InferenceProvider, load_app_classifier,
 )
 from app.providers.observations import ObservationProvider, StorageError  # noqa: E402
-from app.views import collection, history, identify, profile  # noqa: E402
+from app.views import collection, history, identify, profile, review  # noqa: E402
 
-PAGES = ("Photo Identification", "Wildlife Discovery", "Collection", "History", "Profile")
+PAGES = ("Photo Identification", "Wildlife Discovery", "Review", "Collection", "History", "Profile")
 PAGE_ICONS = {"Photo Identification": "🔍", "Wildlife Discovery": "📷",
-              "Collection": "📖", "History": "🗒️", "Profile": "🧭"}
+              "Review": "☑️", "Collection": "📖", "History": "🗒️", "Profile": "🧭"}
 AUTO = "Automatic (based on photo)"
 SCENARIO_LABELS = {"single": "One animal", "multiple": "Several animals",
                    "uncertain": "Uncertain prediction", "no_animal": "No animal found",
@@ -92,6 +92,8 @@ def main():
         if page in PAGES[:2]:
             identify.render(config, observations, scenario, get_inference,
                             discovery=page == "Wildlife Discovery")
+        elif page == "Review":
+            review.render(config, observations)
         elif page == "Collection":
             collection.render(observations)
         elif page == "History":
