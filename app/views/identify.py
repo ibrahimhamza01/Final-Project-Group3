@@ -1,9 +1,10 @@
-"""Gallery identification and camera discovery."""
+"""Gallery identification and wildlife discovery."""
 
 import streamlit as st
 from wildquest.observations import ObservationError
 
-from app.components import REVIEW_LABELS, nice_time, page_header, pct, status_badge, xp_text
+from app.components import (DISCOVERY_SOURCE_LABELS, REVIEW_LABELS, confidence_text, nice_time,
+                            page_header, status_badge, xp_text)
 from app.contracts import evidence_guesses
 from app.identification_sessions import process_v2, read_v2
 from app.identification_store import IdentificationStore
@@ -17,6 +18,8 @@ LIMITATIONS = ("WildQuest suggests from 25 supported species. An unsupported spe
 SOURCES = {"full_image": "Whole image", "crop": "Padded animal crop", "fusion": "Whole image + padded animal crop"}
 REASONS = {"low_confidence": "Low confidence", "small_class_margin": "Similar scores for the top species",
            "small_crop": "Small animal crop", "full_crop_disagreement": "Whole image and crop disagree"}
+PHOTO_TYPES = ["jpg", "jpeg", "png", "webp"]
+DISCOVERY_INPUTS = {"camera": "Live camera capture", "upload": "Upload photograph"}
 
 
 def _details():
@@ -39,7 +42,7 @@ def render_suggestion(evidence, scope, *, heading=None, show_top=False):
         st.markdown(f"**{heading}**")
     st.markdown(f"**Suggested species · {best.common_name}**")
     st.caption(f"{best.scientific_name} · {SPECIES[best.class_id].group} · {SOURCES[evidence['source']]}")
-    st.progress(best.confidence, text=f"Calibrated confidence {pct(best.confidence)}")
+    st.progress(best.confidence, text=f"Calibrated confidence {confidence_text(best.confidence)}")
     if evidence["identification_status"] == "abstained":
         reasons = ", ".join(REASONS[reason] for reason in evidence["review_reasons"])
         st.warning(f"Model abstained · {reasons}.")
@@ -47,7 +50,7 @@ def render_suggestion(evidence, scope, *, heading=None, show_top=False):
         st.caption("Meets the model’s confidence policy.")
     with st.expander("Top 3 predictions", expanded=show_top or scope == "whole_image"):
         st.table([{"Species": guess.common_name, "Scientific name": guess.scientific_name,
-                   "Confidence": pct(guess.confidence)} for guess in top])
+                   "Confidence": confidence_text(guess.confidence)} for guess in top])
 
 
 def _legacy(entry):
@@ -59,7 +62,7 @@ def _legacy(entry):
     for animal in entry["result"].animals:
         outcome = outcomes.get(animal.animal_id, {})
         status = outcome.get("status")
-        st.markdown(f"**{animal.best.common_name}** · {pct(animal.best.confidence)}"
+        st.markdown(f"**{animal.best.common_name}** · {confidence_text(animal.best.confidence)}"
                     + (f" · {status_badge(status)}" if status else ""), unsafe_allow_html=True)
         if outcome.get("error"):
             st.error(outcome["error"])
@@ -85,7 +88,8 @@ def _results(entry, image, discovery, *, key, can_retry):
         left.image(draw_detection_boxes(image, [animal["box"] for animal in animals])
                    if animals else image, width="stretch")
     if discovery:
-        time_source = "photo capture" if entry["time_source"] == "photo" else "submission"
+        left.caption(DISCOVERY_SOURCE_LABELS[entry["discovery_source"]])
+        time_source = "photo timestamp" if entry["time_source"] == "photo" else "submission"
         location = "shared" if entry["has_location"] else "unshared"
         left.caption(f"{nice_time(entry['observed_at'].isoformat())} ({time_source}) · location {location}")
 
@@ -131,7 +135,7 @@ def _results(entry, image, discovery, *, key, can_retry):
                                 observation_id = outcome["observation_id"]
                                 st.button("Review observation", key=f"review:{key}:{observation_id}",
                                           on_click=_open_review, args=(observation_id,))
-                    st.caption(f"Animal detector confidence {pct(animal['detector_confidence'])}")
+                    st.caption(f"Animal detector confidence {confidence_text(animal['detector_confidence'])}")
 
         if entry["whole"]:
             render_suggestion(entry["whole"], "whole_image",
@@ -185,13 +189,19 @@ def _recent(config, observations, get_inference, experience):
 
 def render(config, observations, scenario, get_inference, *, discovery=False):
     experience = "discovery" if discovery else "gallery"
+    discovery_source = None
     if discovery:
-        page_header("Wildlife Discovery", "Capture wildlife and submit each localized animal for verification.")
-        photo = st.camera_input("Take a wildlife photo", key="camera")
+        page_header("Wildlife Discovery", "Submit a wildlife photo to review each localized animal.")
+        discovery_source = st.radio("Photo source", list(DISCOVERY_INPUTS),
+                                    format_func=DISCOVERY_INPUTS.get, horizontal=True, key="discovery_source")
+        if discovery_source == "camera":
+            photo = st.camera_input("Take a wildlife photo", key="camera")
+        else:
+            photo = st.file_uploader("Upload a discovery photograph", type=PHOTO_TYPES, key="discovery_upload")
         latitude, longitude, keep = _details()
     else:
         page_header("Photo Identification", "Get a species suggestion for a photo from your gallery.")
-        photo = st.file_uploader("Upload a wildlife photo", type=["jpg", "jpeg", "png", "webp"], key="upload")
+        photo = st.file_uploader("Upload a wildlife photo", type=PHOTO_TYPES, key="upload")
         latitude = longitude = None
         keep = False
     st.caption(LIMITATIONS)
@@ -236,7 +246,7 @@ def render(config, observations, scenario, get_inference, *, discovery=False):
 
     entry = _run(config, observations, get_inference, experience, data=data, image=image,
                  filename=photo.name, scenario=scenario, latitude=latitude, longitude=longitude,
-                 keep_photo=keep)
+                 keep_photo=keep, discovery_source=discovery_source)
     if entry is not None:
         st.session_state[state_key] = (key, entry)
         st.rerun()

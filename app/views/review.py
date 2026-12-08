@@ -5,7 +5,7 @@ import json
 import streamlit as st
 from wildquest.observations import ObservationError, ObservationNotFoundError, ReviewDecision
 
-from app.components import nice_time, page_header, pct, xp_text
+from app.components import DISCOVERY_SOURCE_LABELS, confidence_text, nice_time, page_header, xp_text
 from app.identification_store import IdentificationStore
 from app.photos import load_review_photo
 from app.providers.inference import normalize_box
@@ -23,7 +23,7 @@ def render(config, observations):
         st.success(receipt[2])
     pending = {row["id"]: row for row in observations.history(status="NEEDS_REVIEW")}
     if not pending:
-        st.info("No observations are awaiting review. Submit a capture in Wildlife Discovery.")
+        st.info("No observations are awaiting review. Submit a photo in Wildlife Discovery.")
         return
 
     target = st.session_state.pop("review_target", None)
@@ -41,6 +41,7 @@ def render(config, observations):
     image = None
     left, right = st.columns([3, 2], gap="large")
     with left:
+        st.caption(DISCOVERY_SOURCE_LABELS[capture["discovery_source"] if capture is not None else None])
         try:
             image = load_review_photo(config.photo_dir, capture)
         except ObservationError as exc:
@@ -66,7 +67,7 @@ def render(config, observations):
                 st.json(provenance, expanded=False)
         else:
             st.markdown(f"**Suggested species · {SPECIES[suggested_id].common_name}**")
-            st.caption(f"Original model confidence {pct(row['confidence'])}")
+            st.caption(f"Original model confidence {confidence_text(row['confidence'])}")
         _decision(config, observations, observation_id, suggested_id, image is not None)
 
 

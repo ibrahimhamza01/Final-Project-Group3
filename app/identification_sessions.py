@@ -7,6 +7,7 @@ from hashlib import sha256
 
 from app.contracts import ResponseError, parse_prediction
 from app.identification_store import IdentificationStore
+from app.inference_compatibility import implementation_matches
 from app.mock_data import choose_scenario
 from app.photos import photo_path, save_photo
 from app.providers.inference import INFERENCE_IMPLEMENTATION, describe_failure, normalize_box, v2_provenance
@@ -297,12 +298,14 @@ def _saved_scores(text, pipeline):
 
 def process_v2(config, observations, get_inference, experience, *, data=None, image=None,
                filename="", scenario=None, latitude=None, longitude=None, keep_photo=False,
-               submission_id=None):
+               submission_id=None, discovery_source=None):
     """Submit original pixels or resume a retained capture. Completed stages are first-write-wins."""
     store = IdentificationStore(observations)
     discovery = experience == "discovery"
     if experience not in ("gallery", "discovery") or config.is_mock != observations.is_mock:
         raise ValueError("Invalid inference activity or journal mode.")
+    if discovery_source is not None and (not discovery or discovery_source not in ("upload", "camera")):
+        raise ValueError("Invalid discovery photo source.")
 
     @cache
     def current_provenance(scenario):
@@ -325,6 +328,7 @@ def process_v2(config, observations, get_inference, experience, *, data=None, im
             lambda: current_provenance(selected),
             historical_scope=historical if discovery else None,
             pixel_digest=sha256(image.tobytes()).hexdigest(),
+            discovery_source=discovery_source,
         )
         if legacy_ids:
             return {"legacy_ids": legacy_ids, "retry_steps": []}
@@ -368,9 +372,11 @@ def process_v2(config, observations, get_inference, experience, *, data=None, im
     def compatible():
         nonlocal setup_error
         try:
-            if provenance.get("implementation_sha256") != INFERENCE_IMPLEMENTATION:
+            saved_implementation = provenance.get("implementation_sha256")
+            if not implementation_matches(saved_implementation, INFERENCE_IMPLEMENTATION):
                 raise ValueError("Unfinished inference requires the original implementation.")
-            if provenance != current_provenance(provenance.get("scenario")):
+            expected = current_provenance(provenance.get("scenario"))
+            if provenance != {**expected, "implementation_sha256": saved_implementation}:
                 raise ValueError("Resume unfinished inference with the original model and policy settings.")
         except (OSError, KeyError, ValueError) as exc:
             setup_error = str(exc)
@@ -463,7 +469,8 @@ def _v2_entry(store, observations, submission_id, discovery, recording_errors,
               *, save_error=None, setup_error=None):
     session, animals = store.snapshot(submission_id)
     provenance = json.loads(session["provenance"])
-    implementation_matches = provenance.get("implementation_sha256") == INFERENCE_IMPLEMENTATION
+    compatible_implementation = implementation_matches(provenance.get("implementation_sha256"),
+                                                        INFERENCE_IMPLEMENTATION)
     size = session["width"], session["height"]
     whole = json.loads(session["whole_evidence"] or "null")
     errors = json.loads(session["detection_errors"])
@@ -482,7 +489,7 @@ def _v2_entry(store, observations, submission_id, discovery, recording_errors,
     rows, pending_saves = [], False
     for animal in animals:
         evidence = json.loads(animal["localized_evidence"] or "null")
-        provisional = implementation_matches and evidence is None and animal["crop_raw"] is not None
+        provisional = compatible_implementation and evidence is None and animal["crop_raw"] is not None
         if provisional:
             if session["accepted_detections"] != 1 or session["whole_raw"] is not None:
                 pending_saves = True
@@ -506,13 +513,13 @@ def _v2_entry(store, observations, submission_id, discovery, recording_errors,
                 pending_saves = True
             if error and outcome is None:
                 outcome = {"error": error["message"]}
-        if animal["localized_evidence"] is None and not implementation_matches:
+        if animal["localized_evidence"] is None and not compatible_implementation:
             steps.append("finalizing localized evidence")
         rows.append({"animal_id": animal["id"], "request_id": animal["request_id"],
                      "box": normalize_box(_detection(animal).box, size),
                      "detector_confidence": animal["detector_confidence"],
                      "evidence": evidence, "provisional": provisional, "outcome": outcome})
-    if steps and not implementation_matches:
+    if steps and not compatible_implementation:
         setup_error = "Unfinished inference requires the original implementation."
         steps = []
     if pending_saves or save_error:
@@ -521,6 +528,7 @@ def _v2_entry(store, observations, submission_id, discovery, recording_errors,
             "localization_failed": discovery and session["state"] in ("pending", "detector_failed"),
             "retry_steps": steps, "warnings": [describe_failure(error) for error in errors],
             "setup_error": setup_error, "save_error": save_error, "provenance": provenance,
+            "discovery_source": session["discovery_source"],
             "image_ref": session["image_ref"], "retention_notice": session["retention_notice"],
             "observed_at": from_utc_text(session["observed_at"]), "time_source": session["time_source"],
             "has_location": session["latitude"] is not None}

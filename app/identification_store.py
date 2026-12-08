@@ -10,7 +10,7 @@ from app.providers.observations import StorageError, legacy_request_range, stora
 from wildquest.observations import RequestConflictError
 from wildquest.observations.models import DISCOVERY_REQUEST_PREFIX, to_utc_text
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identification_schema (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -159,6 +159,16 @@ MIGRATION_V4 = (
     SESSION_IMMUTABILITY_TRIGGER,
 )
 
+MIGRATION_V5 = (
+    """ALTER TABLE identification_sessions ADD COLUMN discovery_source TEXT
+       CHECK (discovery_source IS NULL OR
+           (scope LIKE 'v2-discovery:%' AND discovery_source IN ('upload', 'camera')))""",
+    """CREATE TRIGGER identification_discovery_source_immutable
+       BEFORE UPDATE OF discovery_source ON identification_sessions
+       WHEN NEW.discovery_source IS NOT OLD.discovery_source
+       BEGIN SELECT RAISE(ABORT, 'Discovery photo source is immutable'); END""",
+)
+
 
 def json_text(value):
     return json.dumps(value, allow_nan=False)
@@ -196,6 +206,9 @@ class IdentificationStore:
             if schema["version"] < 4:
                 for statement in MIGRATION_V4:
                     db.execute(statement)
+            if schema["version"] < 5:
+                for statement in MIGRATION_V5:
+                    db.execute(statement)
                 db.execute("UPDATE identification_schema SET version = ? WHERE singleton = 1",
                            (SCHEMA_VERSION,))
 
@@ -213,7 +226,7 @@ class IdentificationStore:
 
     def open_submission(self, user_id, fingerprint, scope, legacy_fingerprint, image_size,
                         observed_at, time_source, latitude, longitude, keep_photo, provenance,
-                        *, historical_scope=None, pixel_digest=None):
+                        *, historical_scope=None, pixel_digest=None, discovery_source=None):
         """Return the canonical submission ID, or existing legacy observation IDs."""
         with self.connection(write=True) as db:
             existing = db.execute(
@@ -246,11 +259,13 @@ class IdentificationStore:
             db.execute(
                 """INSERT INTO identification_sessions
                    (id, user_id, fingerprint, scope, width, height, observed_at, time_source,
-                    latitude, longitude, keep_photo, provenance, created_at, updated_at, pixel_digest)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    latitude, longitude, keep_photo, provenance, created_at, updated_at, pixel_digest,
+                    discovery_source)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (submission_id, user_id, fingerprint, scope, *image_size,
                  to_utc_text(observed_at), time_source, latitude, longitude, keep_photo,
-                 json_text(provenance() if callable(provenance) else provenance), now, now, pixel_digest),
+                 json_text(provenance() if callable(provenance) else provenance), now, now, pixel_digest,
+                 discovery_source),
             )
             return submission_id, ()
 
@@ -268,7 +283,7 @@ class IdentificationStore:
         """Resolve evidence even if recording stopped before linking the committed observation."""
         with self.connection() as db:
             return db.execute(
-                """SELECT s.image_ref, s.pixel_digest, s.width, s.height, s.provenance,
+                """SELECT s.image_ref, s.pixel_digest, s.width, s.height, s.provenance, s.discovery_source,
                           a.box, a.crop_box, a.detector_index, a.localized_evidence
                    FROM identification_animals AS a
                    JOIN identification_sessions AS s ON s.id = a.submission_id
@@ -277,6 +292,16 @@ class IdentificationStore:
                      AND (a.observation_id IS NULL OR a.observation_id = ?)""",
                 (request_id, user_id, observation_id),
             ).fetchone()
+
+    def discovery_sources(self, user_id):
+        """Return the saved source for each observation request with known provenance."""
+        with self.connection() as db:
+            return dict(db.execute(
+                """SELECT a.request_id, s.discovery_source FROM identification_animals AS a
+                   JOIN identification_sessions AS s ON s.id = a.submission_id
+                   WHERE s.user_id = ? AND s.discovery_source IS NOT NULL""",
+                (user_id,),
+            ))
 
     def save_plan(self, submission_id, detections, errors, provenance, *,
                   accepted_count=None, crop_boxes=None):

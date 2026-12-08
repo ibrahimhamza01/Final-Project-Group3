@@ -2,7 +2,9 @@
 
 import streamlit as st
 
-from app.components import OUTCOME_LABELS, REVIEW_LABELS, STATUS_LABELS, nice_time, page_header
+from app.components import (DISCOVERY_SOURCE_LABELS, OUTCOME_LABELS, REVIEW_LABELS, STATUS_LABELS,
+                            confidence_text, nice_time, page_header)
+from app.identification_store import IdentificationStore
 from app.photos import thumbnail_data_uri
 from app.species import SPECIES
 
@@ -18,13 +20,15 @@ def filter_history(rows, class_ids=(), statuses=()):
             and (not statuses or r["status"] in statuses)]
 
 
-def table_rows(rows, photo_dir):
+def table_rows(rows, photo_dir, *, sources=None):
+    sources = sources or {}
     return [{
         "Photo": thumbnail_data_uri(photo_dir, r.get("image_ref")),
+        "Photo source": DISCOVERY_SOURCE_LABELS[sources.get(r.get("request_id"))],
         "When": nice_time(r["observed_at"]),
         "Verified species": (SPECIES[display_class(r)].common_name if r["status"] == "VERIFIED" else "—"),
         "Model suggestion": SPECIES[r["class_id"]].common_name,
-        "Model confidence": r["confidence"],
+        "Model confidence": confidence_text(r["confidence"]),
         "Status": STATUS_LABELS.get(r["status"], r["status"]),
         "Review": REVIEW_LABELS.get(r.get("review_decision"), "Historical" if r["status"] != "NEEDS_REVIEW" else "—"),
         "Reviewer": r.get("reviewer_id"),
@@ -42,7 +46,7 @@ def render(config, observations):
     page_header("Observation history", "Every animal you've recorded, newest first.")
     rows = observations.history()
     if not rows:
-        st.info("No observations yet. Submit a camera capture in Wildlife Discovery to start your field journal.")
+        st.info("No observations yet. Submit a photo in Wildlife Discovery to start your field journal.")
         return
     seen = sorted({display_class(r) for r in rows}, key=lambda c: SPECIES[c].common_name)
     f1, f2 = st.columns(2)
@@ -58,12 +62,11 @@ def render(config, observations):
         st.info("No observations match these filters.")
         return
     row_height = 56 if any(r.get("image_ref") for r in shown) else 35
+    sources = IdentificationStore(observations).discovery_sources(observations.user_id)
     st.dataframe(
-        table_rows(shown, config.photo_dir), hide_index=True, width="stretch",
+        table_rows(shown, config.photo_dir, sources=sources), hide_index=True, width="stretch",
         height=min(row_height * len(shown) + 38 + 3, 640), row_height=row_height,
         column_config={
             "Photo": st.column_config.ImageColumn("Photo", width="small"),
-            "Model confidence": st.column_config.ProgressColumn("Model confidence", min_value=0,
-                                                                max_value=1, format="percent"),
             "XP": st.column_config.NumberColumn("XP", format="%d"),
         })

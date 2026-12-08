@@ -1,6 +1,6 @@
 # Streamlit and adaptive inference
 
-Photo Identification runs ConvNeXt-Small 384 on the oriented full image using the standalone policy. Wildlife Discovery uses the adaptive policy and MegaDetector V6. Both policies resolve through the production V2 loader. [Setup and artifact locations](app_setup.md) · [Selected policies](../experiments/classifier_improvement/results/selected_policies.json)
+Photo Identification runs ConvNeXt-Small 384 on the oriented full image using the standalone policy. Wildlife Discovery accepts uploads and live camera captures through one persistent workflow using the adaptive policy and MegaDetector V6. Both policies resolve through the production V2 loader. [Setup and artifact locations](app_setup.md) · [Selected policies](../experiments/classifier_improvement/results/selected_policies.json)
 
 | Accepted detections | Discovery evidence |
 |---|---|
@@ -13,6 +13,8 @@ Both the CLI and the app call the same V2 methods for plan geometry, probability
 ## Session state and recovery
 
 Each submission is keyed by the local profile, the original bytes' SHA-256 and the activity. Demo scenarios add a separate scope. The same original photo can have a gallery result and a discovery. Detection indices, original boxes, padded crop coordinates and the initial detection count persist before classification. SQLite gives each usable box a permanent animal ID and an observation request ID.
+
+The SQLite v5 migration adds an immutable photo source to new Discovery submissions. Discovery, Review and History display the first saved source, including when identical bytes are resubmitted through the other input option. A file upload remains an upload after species approval. Earlier submissions keep their review history and display an unrecorded source. The provenance check recognizes the specific Stage 4 implementation as compatible with this metadata-only change and still requires the original model, policy and runtime settings.
 
 The session stores the raw whole-image vector and calibrated photo-level evidence. Each animal stores its raw crop vector and the final scoped evidence with the calibration temperature, source, disagreement and acceptance reasons. The submission pins the policy, model artifact hashes, class ordering, paths, devices, runtime versions and a SHA-256 digest of the inference implementation. The app compares this provenance before running a missing inference stage or building final evidence from previously saved raw vectors. Matching settings and code are required for both operations. Older sessions without an implementation digest can display their committed evidence and reconcile journal writes using finalized localized evidence. Remaining model work in those sessions is unavailable after migration.
 

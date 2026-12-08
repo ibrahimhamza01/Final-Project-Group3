@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from app.config import AppConfig, load_config, local_user_id, review_threshold  # noqa: E402
+from app.components import confidence_text  # noqa: E402
 from app.contracts import parse_prediction  # noqa: E402
 from app.contracts import ResponseError  # noqa: E402
 from app.providers.inference import (ModelSetupError, RealInferenceProvider,  # noqa: E402
@@ -445,6 +446,10 @@ class TestPhotosAndLocation(unittest.TestCase):
 
 
 class TestPageHelpers(unittest.TestCase):
+    def test_confidence_display_keeps_two_decimals_and_distinguishes_tiny_scores(self):
+        self.assertEqual([confidence_text(p) for p in (.923456, .00123, .000045, 0)],
+                         ["92.35%", "0.12%", "<0.01%", "0.00%"])
+
     def entries(self):
         return [{"class_id": c, "discovered": c in (1, 17)} for c in range(25)]
 
@@ -550,11 +555,13 @@ class TestUiStates(unittest.TestCase):
         self.assertIn("Found 1 animal", self.text(at.subheader))
         self.assertIn("Pending verification", self.text(at.markdown))
         self.assertIn("0 XP", self.text(at.markdown))
+        self.assertIn("Live camera capture", self.text(at.caption))
         self.assertIn("location shared", self.text(at.caption))
         self.assertFalse((self.tmp / "demo_photos").exists())
         history = self.app(page="History").dataframe[0].value
         self.assertEqual(len(history), 1)
         self.assertEqual(history["Location"][0], "📍 Shared")
+        self.assertEqual(history["Photo source"][0], "Live camera capture")
         self.assertIsNone(history["Photo"][0])
         self.assertEqual(self.app(page="Profile").metric[0].value, "0")
 
@@ -765,6 +772,48 @@ class TestUiStates(unittest.TestCase):
             detect.assert_called_once()
         self.assertEqual(classifier.predict_probabilities.call_count, 3)
         self.assertIn("Pending verification", self.text(at.markdown))
+
+    def test_discovery_upload_runs_real_adaptive_provider_and_can_be_reviewed(self):
+        from wildquest.detection import Detection
+        from wildquest.inference.adaptive import rank_probabilities
+
+        env = self.env | {"WILDQUEST_MODE": "real", "WILDQUEST_CHECKPOINT": str(self.tmp / "upload.pt")}
+        classifier = Mock()
+        probabilities = [.0002 / 24] * 25
+        probabilities[17] = .9998
+        classifier.predict_probabilities.return_value = rank_probabilities(
+            probabilities, [item.scientific_name for item in SPECIES],
+        )
+        with (patch.dict(os.environ, env),
+              patch("app.providers.inference.load_app_classifier", return_value=classifier),
+              patch("app.providers.inference.DetectorResource.detect",
+                    return_value=[(4, Detection("animal", .923456, (5, 6, 43, 41)))]) as detect):
+            at = self.app(env, page="Wildlife Discovery")
+            at.radio(key="discovery_source").set_value("upload").run()
+            self.assertFalse(at.camera_input)
+            at.file_uploader(key="discovery_upload").upload("field.jpg", photo_bytes()).run()
+            at.button(key="submit:discovery").click().run()
+            self.assertFalse(at.exception or at.error)
+            detect.assert_called_once()
+            self.assertEqual(classifier.predict_probabilities.call_count, 2)
+            entry = at.session_state["result:discovery"][1]
+            animal, = entry["animals"]
+            observation_id = animal["outcome"]["observation_id"]
+            self.assertEqual(animal["evidence"]["source"], "fusion")
+            self.assertEqual(animal["outcome"]["status"], "NEEDS_REVIEW")
+            self.assertEqual(animal["outcome"]["xp_awarded"], 0)
+            self.assertIn("Animal detector confidence 92.35%", self.text(at.caption))
+            self.assertIn("<0.01%", at.table[0].value["Confidence"].tolist())
+
+            reviewer = self.app(env, page="Review")
+            self.assertIn("Uploaded photograph", self.text(reviewer.caption))
+            reviewer.radio(key=f"review_action:{observation_id}").set_value("approve").run()
+            reviewer.button(key=f"save_review:{observation_id}").click().run()
+            self.assertIn("+100 XP", self.text(reviewer.success))
+            row = self.app(env, page="History").dataframe[0].value.iloc[0]
+            self.assertEqual(row["Photo source"], "Uploaded photograph")
+            self.assertEqual(row["Verified species"], "Raccoon")
+            self.assertEqual(row["XP"], 100)
 
     def test_real_mode_without_classifier_explains_setup(self):
         env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp),

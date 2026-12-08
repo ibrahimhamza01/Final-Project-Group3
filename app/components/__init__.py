@@ -22,6 +22,8 @@ OUTCOME_LABELS = {"FIRST_DISCOVERY": "New species discovered", "NEW_ENCOUNTER": 
                   "NO_XP": "No XP (repeat encounter or daily limit)"}
 REVIEW_LABELS = {"APPROVE": "Approved suggestion", "CORRECT_AND_APPROVE": "Corrected and approved",
                  "REJECT_UNSUPPORTED": "Unsupported species", "REJECT_INVALID": "Invalid or unidentifiable"}
+DISCOVERY_SOURCE_LABELS = {"upload": "Uploaded photograph", "camera": "Live camera capture",
+                           None: "Source not recorded"}
 
 _CSS = """
 <style>
@@ -70,6 +72,12 @@ def xp_text(outcome: dict) -> str:
 
 def pct(value) -> str:
     return "—" if value is None else f"{value * 100:.0f}%"
+
+
+def confidence_text(value) -> str:
+    if 0 < value < 0.0001:
+        return "<0.01%"
+    return f"{value:.2%}"
 
 
 def nice_time(text) -> str:

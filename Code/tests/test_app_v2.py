@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from app.config import AppConfig
 from app.identification_sessions import process_v2, read_v2
 from app.identification_store import IdentificationStore, SCHEMA as SESSION_V1
+from app.inference_compatibility import STAGE_4_IMPLEMENTATION
 from app.providers.inference import DetectorResource, V2InferenceProvider
 from app.providers.observations import ObservationProvider, StorageError, photo_fingerprint, utc_now
 from app.render import load_image
@@ -90,6 +91,12 @@ class V2Sessions(unittest.TestCase):
         self.assertEqual([row["status"] for row in self.observations.history()],
                          ["NEEDS_REVIEW"] * count)
 
+    def use_pre_source_schema(self, store, version):
+        with store.connection(write=True) as db:
+            db.execute("DROP TRIGGER identification_discovery_source_immutable")
+            db.execute("ALTER TABLE identification_sessions DROP COLUMN discovery_source")
+            db.execute("UPDATE identification_schema SET version = ?", (version,))
+
     def test_gallery_has_no_detector_dependency_and_does_not_block_discovery(self):
         config = replace(self.config, detector_bundle=self.root / "missing")
         gallery = self.submit("gallery", config=config)
@@ -110,6 +117,49 @@ class V2Sessions(unittest.TestCase):
         self.assertEqual(discovery["provenance"]["detector"]["threshold"], .2)
         self.assertEqual(self.resource.call_args_list[0], self.resource.call_args_list[1])
         self.assertEqual(discovery["animals"][0]["evidence"]["source"], "fusion")
+        self.assert_pending(1)
+
+    def test_identical_bytes_keep_one_discovery_and_its_first_source_across_inputs(self):
+        for original, alternate in (("upload", "camera"), ("camera", "upload")):
+            with self.subTest(original=original):
+                self.observations = self.journal(user=original)
+                first = self.submit(discovery_source=original, keep_photo=True)
+                first_animal, = first["animals"]
+                observation_id = first_animal["outcome"]["observation_id"]
+                self.assert_pending(1)
+                self.observations.review(observation_id, ReviewDecision.APPROVE, self.config.photo_dir)
+
+                no_inference = Mock(side_effect=AssertionError("duplicate must not run inference"))
+                self.observations = self.journal(user=original)
+                reopened = self.submit(discovery_source=alternate, backend=no_inference)
+                no_inference.assert_not_called()
+                self.assertEqual(reopened["submission_id"], first["submission_id"])
+                self.assertEqual(reopened["discovery_source"], original)
+                self.assertEqual(reopened["animals"][0]["request_id"], first_animal["request_id"])
+                self.assertEqual(len(self.observations.history()), 1)
+                self.assertEqual(self.observations.summary()["total_xp"], 100)
+                store = IdentificationStore(self.observations)
+                self.assertEqual(store.discovery_sources(original), {first_animal["request_id"]: original})
+                with self.assertRaisesRegex(StorageError, "source is immutable"):
+                    with store.connection(write=True) as db:
+                        db.execute("UPDATE identification_sessions SET discovery_source = ? WHERE id = ?",
+                                   (alternate, first["submission_id"]))
+
+    def test_v4_unfinished_discovery_can_resume_with_unrecorded_source(self):
+        self.detector.detect.side_effect = [RuntimeError("detector interrupted"), DETECTIONS[:1]]
+        with (patch("app.identification_sessions.INFERENCE_IMPLEMENTATION", STAGE_4_IMPLEMENTATION),
+              patch("app.providers.inference.INFERENCE_IMPLEMENTATION", STAGE_4_IMPLEMENTATION)):
+            original = self.submit(keep_photo=True)
+        self.assertEqual(original["retry_steps"], ["animal detection"])
+        self.use_pre_source_schema(IdentificationStore(self.observations), 4)
+
+        reopened = process_v2(self.config, self.journal(), self.backend, "discovery",
+                              submission_id=original["submission_id"])
+        self.assertIsNone(reopened["setup_error"])
+        self.assertFalse(reopened["retry_steps"])
+        self.assertIsNone(reopened["discovery_source"])
+        self.assertEqual(reopened["provenance"], original["provenance"])
+        self.assertEqual(reopened["whole"], original["whole"])
         self.assert_pending(1)
 
     def test_exact_cli_math_and_persisted_coordinates_for_all_routes(self):
@@ -228,19 +278,19 @@ class V2Sessions(unittest.TestCase):
                 self.assert_pending(1)
 
     def test_v3_migration_repairs_only_uncommitted_detection_counts(self):
-        with patch("app.identification_store.SCHEMA_VERSION", 3), patch("app.identification_store.MIGRATION_V4", ()):
-            self.detector.detect.side_effect = [INVALID_DETECTIONS, [], DETECTIONS[:1]]
-            failed = self.submit(keep_photo=True)
-            self.observations = self.journal(user="empty")
-            empty = self.submit()
-            self.observations = self.journal(user="committed")
-            committed = self.submit()
-            store = IdentificationStore(self.observations)
-            with store.connection(write=True) as db:
-                db.execute("UPDATE identification_sessions SET accepted_detections = 2 WHERE id = ?",
-                           (failed["submission_id"],))
-            before, _ = store.snapshot(failed["submission_id"])
-            successful_plans = [store.snapshot(result["submission_id"]) for result in (empty, committed)]
+        self.detector.detect.side_effect = [INVALID_DETECTIONS, [], DETECTIONS[:1]]
+        failed = self.submit(keep_photo=True)
+        self.observations = self.journal(user="empty")
+        empty = self.submit()
+        self.observations = self.journal(user="committed")
+        committed = self.submit()
+        store = IdentificationStore(self.observations)
+        before, _ = store.snapshot(failed["submission_id"])
+        successful_plans = [store.snapshot(result["submission_id"]) for result in (empty, committed)]
+        self.use_pre_source_schema(store, 3)
+        with store.connection(write=True) as db:
+            db.execute("UPDATE identification_sessions SET accepted_detections = 2 WHERE id = ?",
+                       (failed["submission_id"],))
 
         self.observations = self.journal()
         store = IdentificationStore(self.observations)
@@ -537,7 +587,7 @@ class V2Sessions(unittest.TestCase):
         self.detector_resource.assert_not_called()
         with closing(sqlite3.connect(self.config.db_path)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
-            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (4,))
+            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (5,))
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
 
