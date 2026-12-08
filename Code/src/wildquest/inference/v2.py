@@ -7,7 +7,6 @@ from pathlib import Path
 from wildquest.detection.megadetector import MegaDetector, check_detector_device, read_model_bundle
 
 from .classifier import _CONFIG_DIR, EfficientNetClassifier
-from .checkpoint_classifier import CheckpointClassifier
 
 _ROOT = _CONFIG_DIR.parents[1]
 _SELECTED_POLICIES = (
@@ -59,6 +58,8 @@ def load_v2_classifier(config, *, device=None):
     checkpoint = _ROOT / config["checkpoint"]
     if "classifier" not in config:
         return EfficientNetClassifier(checkpoint, device=device)
+
+    from .checkpoint_classifier import CheckpointClassifier
 
     selected = config["classifier"]
     digest = selected["checkpoint_sha256"]

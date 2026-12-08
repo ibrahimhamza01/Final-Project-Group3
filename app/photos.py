@@ -1,6 +1,6 @@
 """Optional photo retention for the observation history (issue #19).
 
-When the user allows it, a downsized copy of an identified photo is saved under the
+When the user allows it, a sanitized copy of an identified photo is saved under the
 configured, Git-ignored photo directory (``outputs/app/photos`` by default). The file
 name is stored as the observation's ``image_ref``. Only names written by this module
 are ever read back, so an ``image_ref`` cannot point outside the photo directory.
@@ -16,22 +16,28 @@ from PIL import Image
 
 MAX_SIDE = 1280
 THUMB_SIDE = 96
-_REF = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{64})\.jpg")
+_REF = re.compile(r"(?:[0-9a-f]{32}\.jpg|[0-9a-f]{64}\.(?:jpg|png))")
 
 
-def save_photo(photo_dir, fingerprint: str, image: Image.Image) -> str:
-    """Save a downsized JPEG named after the photo fingerprint; return its image_ref."""
-    ref = f"{fingerprint}.jpg"
+def save_photo(photo_dir, fingerprint: str, image: Image.Image, *, lossless=False) -> str:
+    """Store sanitized oriented pixels. Discovery recovery needs the full pixel grid."""
+    extension = "png" if lossless else "jpg"
+    ref = f"{fingerprint}.{extension}"
     if len(fingerprint) != 64 or not _REF.fullmatch(ref):
         raise ValueError("fingerprint must be a hexadecimal SHA-256 digest")
     path = Path(photo_dir) / ref
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         copy = image.convert("RGB")
-        copy.thumbnail((MAX_SIDE, MAX_SIDE))
+        copy.info.clear()
+        if not lossless:
+            copy.thumbnail((MAX_SIDE, MAX_SIDE))
         with TemporaryDirectory(dir=path.parent) as directory:
             temporary = Path(directory) / ref
-            copy.save(temporary, format="JPEG", quality=85)
+            if lossless:
+                copy.save(temporary, format="PNG")
+            else:
+                copy.save(temporary, format="JPEG", quality=85)
             temporary.replace(path)
     return ref
 

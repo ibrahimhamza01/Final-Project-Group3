@@ -1,8 +1,8 @@
 """Observation storage and XP through the existing ObservationService (#12).
 
 The app never calculates XP or decides verification itself: every observation goes
-through ``ObservationService.record``, which applies the review threshold, encounter
-deduplication, daily caps and XP rules from Code/configs/gamification.json.
+through ``ObservationService.record``, which applies explicit verification for discoveries and
+maintains encounter deduplication, daily caps and XP rules from Code/configs/gamification.json.
 
 A new ``ObservationService`` (and SQLite connection) is opened for each operation,
 because Streamlit may run successive reruns on different threads.
@@ -29,7 +29,7 @@ OFFSET_TIME_ORIGINAL = 0x9011
 ZERO_XP_REASONS = {
     "SAME_ENCOUNTER": "Same encounter as an earlier sighting, so no extra XP.",
     "DAILY_LIMIT_REACHED": "Daily XP limit for this species reached.",
-    "PENDING_REVIEW": "Uncertain identification: saved for review, no XP until approved.",
+    "PENDING_REVIEW": "Pending verification · 0 XP.",
     "REJECTED": "Rejected in review.",
     "DUPLICATE_REQUEST": "This photo was already recorded, so nothing new was awarded.",
 }
@@ -153,14 +153,18 @@ class ObservationProvider:
             return self._outcome(result.observation, result.outcome.value, result.xp_awarded,
                                  result.new_species, result.total_xp)
 
-    def recorded_event(self, event, observation_id):
-        """Restore current journal status, checking the link against the frozen event."""
+    def recorded_event(self, event, observation_id=None):
+        """Find a committed event, or validate an existing link by ID."""
         event = ObservationEvent.from_dict(event, len(SPECIES))
         with self._service() as service:
-            observation = service.store.get_by_request_id(event.request_id)
-            self._check_event(event, observation, observation_id)
             if event.user_id != self.user_id:
                 raise RequestConflictError("Observation belongs to a different profile.")
+            observation = service.store.get_by_request_id(event.request_id)
+            if observation_id is None:
+                if observation is None:
+                    return None
+                observation_id = observation.id
+            self._check_event(event, observation, observation_id)
             return self._outcome(observation, "DUPLICATE_REQUEST", 0, False,
                                  service.total_xp(self.user_id))
 

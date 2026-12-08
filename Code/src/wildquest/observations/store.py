@@ -8,10 +8,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator, List, Optional, Sequence
 
-from .models import (Observation, ObservationEvent, ObservationError, Status, XPOutcome,
+from .models import (DISCOVERY_REQUEST_PREFIX, Observation, ObservationEvent, ObservationError, Status, XPOutcome,
                      from_utc_text, to_utc_text)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE observations (
@@ -49,6 +49,28 @@ CREATE INDEX xp_awards_user_species_time ON xp_awards (user_id, class_id, awarde
 """
 
 
+VERIFICATION_MIGRATION = (
+    """ALTER TABLE observations ADD COLUMN requires_verification INTEGER NOT NULL DEFAULT 0
+       CHECK (requires_verification IN (0, 1))""",
+    f"""CREATE TRIGGER observations_explicit_verification_insert BEFORE INSERT ON observations
+        WHEN (NEW.requires_verification = 1 OR NEW.request_id GLOB '{DISCOVERY_REQUEST_PREFIX}*')
+          AND (NEW.requires_verification != 1 OR NEW.status != 'NEEDS_REVIEW'
+               OR NEW.reviewed_at IS NOT NULL OR NEW.encounter_id IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT, 'New discovery observations must be pending'); END""",
+    """CREATE TRIGGER observations_explicit_verification_update
+       BEFORE UPDATE OF status, reviewed_at, requires_verification, request_id ON observations
+       WHEN OLD.requires_verification = 1 AND
+            (NEW.requires_verification != 1 OR NEW.request_id IS NOT OLD.request_id OR
+             (NEW.status != 'NEEDS_REVIEW' AND NEW.reviewed_at IS NULL))
+       BEGIN SELECT RAISE(ABORT, 'Discovery decisions require an explicit review'); END""",
+    """CREATE TRIGGER xp_awards_verified_only BEFORE INSERT ON xp_awards
+       WHEN NOT EXISTS (SELECT 1 FROM observations WHERE id = NEW.observation_id
+                         AND status = 'VERIFIED'
+                         AND (requires_verification = 0 OR reviewed_at IS NOT NULL))
+       BEGIN SELECT RAISE(ABORT, 'XP requires a verified observation'); END""",
+)
+
+
 class ObservationStore:
     """Thin data-access layer; XP rules live in ``wildquest.gamification``."""
 
@@ -72,10 +94,16 @@ class ObservationStore:
                 f"{self.db_path} uses schema v{version}; this code supports v{SCHEMA_VERSION}")
         with self.transaction():
             # Re-check inside the lock in case another process just created the schema.
-            if self._db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            version = self._db.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise ObservationError(f"{self.db_path} uses unsupported schema v{version}")
+            if version == 0:
                 for statement in SCHEMA.split(";"):
                     if statement.strip():
                         self._db.execute(statement)
+            if version < 2:
+                for statement in VERIFICATION_MIGRATION:
+                    self._db.execute(statement)
                 self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self) -> None:
@@ -111,17 +139,18 @@ class ObservationStore:
             image_ref=row["image_ref"],
             created_at=from_utc_text(row["created_at"]),
             reviewed_at=from_utc_text(row["reviewed_at"]) if row["reviewed_at"] else None,
+            requires_verification=bool(row["requires_verification"]),
         )
 
     def insert_observation(self, event: ObservationEvent, status: Status,
                            created_at: datetime) -> Observation:
         cursor = self._db.execute(
             """INSERT INTO observations (request_id, user_id, class_id, confidence, observed_at,
-                   latitude, longitude, status, image_ref, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   latitude, longitude, status, image_ref, created_at, requires_verification)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (event.request_id, event.user_id, event.class_id, event.confidence,
              to_utc_text(event.observed_at), event.latitude, event.longitude, status.value,
-             event.image_ref, to_utc_text(created_at)))
+             event.image_ref, to_utc_text(created_at), event.requires_verification))
         return self.get(cursor.lastrowid)
 
     def get(self, observation_id: int) -> Optional[Observation]:

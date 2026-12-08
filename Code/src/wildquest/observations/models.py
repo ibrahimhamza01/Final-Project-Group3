@@ -12,6 +12,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 DEFAULT_MAPPING_PATH = Path(__file__).resolve().parents[3] / "configs/class_mapping.json"
 MAX_TEXT_LENGTH = 256
+DISCOVERY_REQUEST_PREFIX = "app-discovery:"
 
 
 class ObservationError(ValueError):
@@ -28,7 +29,7 @@ class ObservationNotFoundError(LookupError):
 
 class Status(str, Enum):
     VERIFIED = "VERIFIED"          # counted in the collection and eligible for XP
-    NEEDS_REVIEW = "NEEDS_REVIEW"  # low confidence: stored, but no XP until approved
+    NEEDS_REVIEW = "NEEDS_REVIEW"  # stored with no XP until explicitly verified
     REJECTED = "REJECTED"          # reviewed and rejected: never earns XP
 
 
@@ -120,6 +121,7 @@ class ObservationEvent:
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     image_ref: Optional[str] = None
+    requires_verification: bool = False
 
     @property
     def has_location(self) -> bool:
@@ -148,6 +150,9 @@ class ObservationEvent:
             if not -180.0 <= longitude <= 180.0:
                 raise ObservationError(f"longitude must be in [-180, 180], got {longitude}")
 
+        requires_verification = data.get("requires_verification", False)
+        if type(requires_verification) is not bool:
+            raise ObservationError("requires_verification must be a boolean")
         return cls(
             request_id=_text(data.get("request_id"), "request_id", required=True),
             user_id=_text(data.get("user_id"), "user_id", required=True),
@@ -157,6 +162,7 @@ class ObservationEvent:
             latitude=latitude,
             longitude=longitude,
             image_ref=_text(data.get("image_ref"), "image_ref", required=False),
+            requires_verification=requires_verification,
         )
 
 
@@ -178,6 +184,7 @@ class Observation:
     image_ref: Optional[str]
     created_at: datetime
     reviewed_at: Optional[datetime]
+    requires_verification: bool = False
 
     @property
     def has_location(self) -> bool:
@@ -185,9 +192,9 @@ class Observation:
 
     def same_payload(self, event: ObservationEvent) -> bool:
         return (self.user_id, self.class_id, self.confidence, self.observed_at,
-                self.latitude, self.longitude, self.image_ref) == (
+                self.latitude, self.longitude, self.image_ref, self.requires_verification) == (
             event.user_id, event.class_id, event.confidence, event.observed_at,
-            event.latitude, event.longitude, event.image_ref)
+            event.latitude, event.longitude, event.image_ref, event.requires_verification)
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)

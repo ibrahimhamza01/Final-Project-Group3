@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -25,7 +25,7 @@ from app.config import AppConfig, load_config, local_user_id, review_threshold  
 from app.contracts import parse_prediction  # noqa: E402
 from app.contracts import ResponseError  # noqa: E402
 from app.providers.inference import (ModelSetupError, RealInferenceProvider,  # noqa: E402
-                                     adapt_inference_result, check_model_files,
+                                     adapt_inference_result, load_app_classifier, v2_provenance,
                                      detector_indices, normalize_box)
 from app.photos import (parse_location, photo_path, save_photo,  # noqa: E402
                         thumbnail_data_uri)
@@ -35,8 +35,6 @@ from app.species import SPECIES  # noqa: E402
 from app.views.collection import filter_species  # noqa: E402
 from app.views.history import filter_history, table_rows  # noqa: E402
 from app.views.profile import recent_discoveries  # noqa: E402
-from Code.tests.test_identification_sessions import (FakeClassifier, FakeDetector, fake_photo,
-                                                    fake_provider)  # noqa: E402
 from wildquest.observations import RequestConflictError  # noqa: E402
 
 try:
@@ -174,7 +172,7 @@ class TestInferenceAdapter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = AppConfig(checkpoint=Path(tmp) / "none.pt", detector_bundle=Path(tmp))
             with self.assertRaises(ModelSetupError) as ctx:
-                check_model_files(config)
+                load_app_classifier(v2_provenance(config, "gallery", None)["classifier"])
             self.assertIn("--mode mock", str(ctx.exception))
 
 
@@ -459,21 +457,21 @@ class TestUiStates(unittest.TestCase):
         self.env = {"WILDQUEST_MODE": "mock", "WILDQUEST_DATA_DIR": tmp.name}
         self.tmp = Path(tmp.name)
 
-    def app(self, env=None, page="Identify", scenario=None):
+    def app(self, env=None, page="Photo Identification", scenario=None):
         with patch.dict(os.environ, env or self.env):
             at = AppTest.from_file(APP_PATH, default_timeout=60).run()
-            if page != "Identify":
+            if page != "Photo Identification":
                 at.sidebar.radio(key="page").set_value(page).run()
             if scenario:
                 at.selectbox(key="scenario").set_value(scenario).run()
         self.assertFalse(at.exception, at.exception)
         return at
 
-    def identify(self, at, name="photo.jpg", data=None, env=None):
+    def submit(self, at, *, discovery=False, name="photo.jpg", data=None, env=None):
         with patch.dict(os.environ, env or self.env):
-            at.file_uploader[0].upload(name, data or photo_bytes(), "image/jpeg").run()
-            if at.button:
-                at.button[0].click().run()
+            widget = at.camera_input[0] if discovery else at.file_uploader[0]
+            widget.upload(name, data or photo_bytes(), "image/jpeg").run()
+            at.button(key="submit:discovery" if discovery else "submit:gallery").click().run()
         self.assertFalse(at.exception, at.exception)
         return at
 
@@ -481,212 +479,144 @@ class TestUiStates(unittest.TestCase):
     def text(elements):
         return " ".join(str(e.value) for e in elements)
 
+    def capture(self, scenario="One animal"):
+        return self.submit(self.app(page="Wildlife Discovery", scenario=scenario), discovery=True)
+
     def test_start_screen_in_demo_mode(self):
         at = self.app()
         self.assertIn("Demo mode", self.text(at.info))
-        self.assertIn("Upload a photo", self.text(at.info))
+        self.assertEqual(at.file_uploader[0].label, "Upload a wildlife photo")
+        self.assertFalse(at.camera_input)
+        self.assertEqual(len(at.sidebar.radio(key="page").options), 5)
 
-    def test_identify_records_once_across_reruns(self):
-        at = self.identify(self.app(scenario="One animal"))
-        self.assertIn("Found 1 animal", self.text(at.subheader))
-        self.assertIn("✅ Verified", self.text(at.markdown))
-        self.assertIn("New in your collection: Raccoon", self.text(at.success))
-        self.assertIn("+100 XP", self.text(at.markdown))
+    def test_gallery_shows_suggestion_and_restores_without_journal_entries(self):
+        at = self.submit(self.app(scenario="One animal"))
+        self.assertIn("Suggested species · Raccoon", self.text(at.markdown))
+        self.assertIn("unsupported species", self.text(at.caption))
+        self.assertEqual(len(at.table[0].value), 3)
         with patch.dict(os.environ, self.env):
-            at.run()  # a Streamlit rerun must not record again
-        self.assertIn("100", self.text(at.sidebar.metric))
-        provider = ObservationProvider(self.tmp / "demo.db", REPO_ROOT /
-                                       "Code/configs/gamification.json",
-                                       json.loads((self.tmp / "profile.json").read_text())["user_id"])
-        self.assertEqual(provider.summary()["observations"], 1)
-
-    def test_multiple_and_uncertain(self):
-        at = self.identify(self.app(), name="pond_multi.jpg")
-        self.assertIn("Found 2 animals", self.text(at.subheader))
-        self.assertEqual(len(at.table), 2)
-        at = self.identify(self.app(scenario="Uncertain prediction"), data=photo_bytes((1, 2, 3)))
-        self.assertIn("Needs review", self.text(at.warning))
-        self.assertIn("0 XP", self.text(at.markdown))
-
-    def test_no_animal_error_and_bad_upload_save_nothing(self):
-        at = self.identify(self.app(scenario="No animal found"))
-        self.assertIn("No animal found", self.text(at.warning))
-        at = self.identify(self.app(scenario="Service error"), data=photo_bytes((9, 9, 9)))
-        self.assertIn("did not respond", self.text(at.error))
-        at = self.identify(self.app(), data=b"not an image")
-        self.assertIn("could not be read", self.text(at.error))
-        at = self.app(page="History")
-        self.assertIn("No observations yet", self.text(at.info))
-
-    def test_collection_and_history_show_stored_data(self):
-        self.identify(self.app(scenario="One animal"))
-        at = self.app(page="Collection")
-        self.assertIn("100", self.text(at.metric))
-        self.assertIn("<span class='wq-species'>Raccoon</span>", self.text(at.markdown))
-        self.assertIn("wq-locked'>Mallard", self.text(at.markdown))  # undiscovered, still named
-        at = self.app(page="History")
-        self.assertEqual(len(at.dataframe), 1)
-        photo = at.dataframe[0].value["Photo"][0]
-        self.assertTrue(photo.startswith("data:image/jpeg;base64,"))  # kept photo thumbnail
-        self.assertEqual(len(list((self.tmp / "demo_photos").glob("*.jpg"))), 1)
-
-    def test_incomplete_location_is_rejected_before_saving(self):
-        at = self.app(scenario="One animal")
+            at.run()
+            self.assertIn("Raccoon", self.text(at.markdown))
+        reopened = self.app()
         with patch.dict(os.environ, self.env):
-            at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
-            at.number_input(key="lat").set_value(38.9).run()
-            at.button[0].click().run()
-        self.assertIn("Enter both latitude and longitude", self.text(at.error))
-        self.assertEqual(self.app(page="Profile").metric[2].value, "0")  # no observations
+            recent = reopened.selectbox(key="recent:gallery")
+            recent.set_value(recent.options[1]).run()
+        self.assertFalse(reopened.exception, reopened.exception)
+        self.assertIn("Raccoon", self.text(reopened.markdown))
+        self.assertEqual(self.app(page="Profile").metric[0].value, "0")
+        self.assertIn("No observations yet", self.text(self.app(page="History").info))
 
-    def test_location_and_no_photo_copy(self):
-        at = self.app(scenario="One animal")
+    def test_camera_records_pending_once_and_preserves_optional_metadata(self):
+        at = self.app(page="Wildlife Discovery", scenario="One animal")
+        self.assertFalse(at.file_uploader)
         with patch.dict(os.environ, self.env):
-            at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
+            at.camera_input[0].upload("photo.jpg", photo_bytes()).run()
             at.number_input(key="lat").set_value(38.9).run()
             at.number_input(key="lon").set_value(-77.05).run()
             at.checkbox(key="keep").uncheck().run()
-            at.button[0].click().run()
+            at.button(key="submit:discovery").click().run()
+            at.run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertIn("Found 1 animal", self.text(at.subheader))
+        self.assertIn("Pending verification", self.text(at.markdown))
+        self.assertIn("0 XP", self.text(at.markdown))
         self.assertIn("location shared", self.text(at.caption))
         self.assertFalse((self.tmp / "demo_photos").exists())
         history = self.app(page="History").dataframe[0].value
+        self.assertEqual(len(history), 1)
         self.assertEqual(history["Location"][0], "📍 Shared")
         self.assertIsNone(history["Photo"][0])
+        self.assertEqual(self.app(page="Profile").metric[0].value, "0")
 
-    def test_profile_collection_search_and_history_filters(self):
-        self.identify(self.app(scenario="One animal"))
-        at = self.app(page="Profile")
-        self.assertIn("100", self.text(at.metric))
-        self.assertIn("Recent discoveries", self.text(at.subheader))
-        self.assertIn("Raccoon", self.text(at.markdown))
+    def test_multiple_and_uncertain(self):
+        at = self.capture("Several animals")
+        self.assertIn("Found 2 animals", self.text(at.subheader))
+        self.assertEqual(len(at.table), 3)
+        at = self.capture("Uncertain prediction")
+        self.assertIn("Model abstained", self.text(at.warning))
+        self.assertIn("Pending verification", self.text(at.markdown))
+
+    def test_no_animal_error_and_bad_upload_save_nothing(self):
+        at = self.capture("No animal found")
+        self.assertIn("No animal was localized", self.text(at.info))
+        self.assertIn("Whole-image suggestion", self.text(at.markdown))
+        at = self.capture("Service error")
+        self.assertIn("did not respond", self.text(at.warning))
+        with patch.dict(os.environ, self.env):
+            at.button[0].click().run()
+        self.assertIn("did not respond", self.text(at.warning))
+        at = self.app()
+        with patch.dict(os.environ, self.env):
+            at.file_uploader[0].upload("bad.jpg", b"not an image", "image/jpeg").run()
+        self.assertIn("could not be read", self.text(at.error))
+        self.assertIn("No observations yet", self.text(self.app(page="History").info))
+
+    def test_collection_and_history_show_pending_discovery(self):
+        self.capture()
         at = self.app(page="Collection")
+        self.assertIn("wq-locked'>Raccoon", self.text(at.markdown))
+        self.assertIn("1 awaiting review", self.text(at.caption))
         with patch.dict(os.environ, self.env):
             at.text_input(key="search").input("heron").run()
         self.assertIn("Great Blue Heron", self.text(at.markdown))
         self.assertNotIn("Raccoon</span>", self.text(at.markdown))
         at = self.app(page="History")
+        self.assertEqual(len(at.dataframe), 1)
+        self.assertTrue(at.dataframe[0].value["Photo"][0].startswith("data:image/jpeg;base64,"))
+        self.assertEqual(len(list((self.tmp / "demo_photos").glob("*.png"))), 1)
         with patch.dict(os.environ, self.env):
-            at.multiselect(key="history_status").select("NEEDS_REVIEW").run()
+            at.multiselect(key="history_status").select("VERIFIED").run()
         self.assertIn("No observations match", self.text(at.info))
+        at = self.app(page="Profile")
+        self.assertIn("Recent discoveries", self.text(at.subheader))
+        self.assertIn("No discoveries yet", self.text(at.info))
 
-    def test_details_fold_away_under_species_status_and_xp(self):
-        at = self.identify(self.app(scenario="One animal"))
-        labels = [e.label for e in at.expander]
-        self.assertIn("Confidence details · 94%", labels)
-        card = self.text(at.markdown)
-        self.assertLess(card.index("wq-species'>Raccoon"), card.index("+100 XP** ·"))
-
-    def test_retry_after_partial_result_keeps_first_animal_and_adds_second(self):
-        env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp)}
-        detector = FakeDetector(reverse_on_retry=True)
-        classifier = FakeClassifier(failures=(0,))
-        pipeline = fake_provider(detector, classifier).pipeline
-        with patch("app.providers.inference.build_real_pipeline", return_value=pipeline):
-            at = self.identify(self.app(env), data=fake_photo(), env=env)
-            self.assertIn("Found 1 animal", self.text(at.subheader), self.text(at.error))
-            self.assertIn("detected animal 1", self.text(at.warning))
-            self.assertEqual(self.text(at.sidebar.metric).split()[0], "100")
-            retry = [b for b in at.button if b.label == "🔄 Try again"]
-            self.assertEqual(len(retry), 1)
-            with patch.dict(os.environ, env):
-                retry[0].click().run()
-        self.assertFalse(at.exception, at.exception)
-        self.assertEqual(detector.calls, 1)
-        self.assertEqual(classifier.calls, {0: 2, 1: 1})
-        self.assertIn("Found 2 animals", self.text(at.subheader))
-        self.assertIn("1 already in your journal", self.text(at.markdown))
-        self.assertIn("New in your collection: Mallard", self.text(at.success))
-        self.assertNotIn("Raccoon", self.text(at.success))
-        self.assertEqual(self.text(at.sidebar.metric).split()[0], "200")  # not 300
-        self.assertFalse([b for b in at.button if b.label == "🔄 Try again"])  # all good now
-        self.assertEqual(len(self.app(env, page="History").dataframe[0].value), 2)
-
-    def test_service_error_can_be_retried(self):
-        at = self.identify(self.app(scenario="Service error"))
-        self.assertIn("did not respond", self.text(at.error))
+    def test_incomplete_location_is_rejected_before_saving(self):
+        at = self.app(page="Wildlife Discovery", scenario="One animal")
         with patch.dict(os.environ, self.env):
-            at.selectbox(key="scenario").set_value("One animal").run()
-            at.button[0].click().run()  # "Identify" for the new scenario
-        self.assertIn("Found 1 animal", self.text(at.subheader))
-        at = self.identify(self.app(scenario="Service error"), data=photo_bytes((5, 5, 5)))
-        with patch.dict(os.environ, self.env):
-            [b for b in at.button if b.label == "🔄 Try again"][0].click().run()
-        self.assertFalse(at.exception, at.exception)
-        self.assertIn("did not respond", self.text(at.error))  # still failing, still no crash
+            at.camera_input[0].upload("photo.jpg", photo_bytes()).run()
+            at.number_input(key="lat").set_value(38.9).run()
+            at.button(key="submit:discovery").click().run()
+        self.assertIn("Enter both latitude and longitude", self.text(at.error))
+        self.assertEqual(self.app(page="Profile").metric[2].value, "0")
 
     def test_database_failure_while_saving_is_explained_and_retryable(self):
-        failing = patch.object(ObservationProvider, "record_event",
-                               side_effect=StorageError("Your observation journal could "
-                                                        "not be saved (disk I/O error)."))
-        at = self.app(scenario="One animal")
-        with failing, patch.dict(os.environ, self.env):
-            at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
-            at.button[0].click().run()
-        self.assertFalse(at.exception, at.exception)
+        with patch.object(ObservationProvider, "record_event", side_effect=StorageError("disk I/O error")):
+            at = self.capture()
         self.assertIn("could not be confirmed", self.text(at.error))
         self.assertIn("disk I/O error", self.text(at.error))
         with patch.dict(os.environ, self.env):
-            [b for b in at.button if b.label == "🔄 Try again"][0].click().run()
-        self.assertIn("+100 XP", self.text(at.markdown))
-
-    def test_middle_save_failure_displays_saved_and_unfinished_cards_after_restart(self):
-        env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp)}
-        detector, classifier = FakeDetector(slots=(0, 1, 2)), FakeClassifier()
-        pipeline = fake_provider(detector, classifier).pipeline
-        original_record = ObservationProvider.record_event
-
-        def record(observations, event):
-            if event["class_id"] == 17:
-                raise StorageError("disk I/O error")
-            return original_record(observations, event)
-
-        with patch("app.providers.inference.build_real_pipeline", return_value=pipeline), \
-                patch.object(ObservationProvider, "record_event", record):
-            first = self.identify(self.app(env), data=fake_photo(), env=env)
-        self.assertEqual(self.text(first.markdown).count("✅ Verified"), 2)
-        self.assertIn("Recorded 2 observations", self.text(first.markdown))
-        self.assertIn("disk I/O", self.text(first.error))
-        self.assertIn("Retry observation saving", self.text(first.caption))
-        self.assertEqual(self.text(first.sidebar.metric).split()[0], "200")
-
-        with patch("app.providers.inference.build_real_pipeline",
-                   side_effect=AssertionError("only storage is pending")):
-            recovered = self.identify(self.app(env), data=fake_photo(), env=env)
-        self.assertIn("2 already in your journal", self.text(recovered.markdown))
-        self.assertIn("New in your collection: Raccoon", self.text(recovered.success))
-        self.assertEqual(self.text(recovered.markdown).count("✅ Verified"), 3)
-        self.assertEqual(self.text(recovered.sidebar.metric).split()[0], "300")
-        self.assertEqual(detector.calls, 1)
-        self.assertEqual(classifier.calls, {0: 1, 1: 1, 2: 1})
+            at.button[0].click().run()
+        self.assertIn("Pending verification", self.text(at.markdown))
+        self.assertIn("0 XP", self.text(at.markdown))
 
     def test_recording_conflict_displays_attention_without_a_badge(self):
         with patch.object(ObservationProvider, "record_event",
                           side_effect=RequestConflictError("Different journal payload")):
-            at = self.identify(self.app(scenario="One animal"))
+            at = self.capture()
         self.assertIn("Observation conflict requires attention", self.text(at.error))
         self.assertIn("Raccoon", self.text(at.markdown))
-        self.assertNotIn("✅ Verified", self.text(at.markdown))
-        self.assertNotIn("+100 XP", self.text(at.markdown))
-        self.assertFalse([b for b in at.button if b.label == "🔄 Try again"])
+        self.assertNotIn("Pending verification", self.text(at.markdown))
+        self.assertFalse(at.button)
 
-    def test_completed_reupload_restores_journal_entry_with_no_new_award(self):
-        self.identify(self.app(scenario="One animal"))
-        reopened = self.identify(self.app(scenario="One animal"), name="renamed.jpg")
-        self.assertIn("This photo is already recorded", self.text(reopened.markdown))
-        self.assertIn("✅ Verified", self.text(reopened.markdown))
-        self.assertNotIn("+100 XP", self.text(reopened.markdown))
-        self.assertEqual(self.text(reopened.sidebar.metric).split()[0], "100")
+    def test_saved_capture_restores_by_id_and_duplicate_is_pending(self):
+        first = self.capture()
+        reopened = self.app(page="Wildlife Discovery", scenario="One animal")
+        with patch.dict(os.environ, self.env):
+            recent = reopened.selectbox(key="recent:discovery")
+            recent.set_value(recent.options[1]).run()
+        self.assertFalse(reopened.exception, reopened.exception)
+        self.assertIn("Pending verification", self.text(reopened.markdown))
+        self.assertIn("Raccoon", self.text(reopened.markdown))
+        self.submit(reopened, discovery=True, name="renamed.jpg")
+        self.assertEqual(self.text(first.subheader), self.text(reopened.subheader))
         self.assertEqual(len(self.app(page="History").dataframe[0].value), 1)
 
     def test_photo_copy_failure_still_saves_the_observation(self):
-        at = self.app(scenario="One animal")
-        with patch("app.identification_sessions.save_photo", side_effect=OSError("disk full")), \
-                patch.dict(os.environ, self.env):
-            at.file_uploader[0].upload("photo.jpg", photo_bytes(), "image/jpeg").run()
-            at.button[0].click().run()
-        self.assertFalse(at.exception, at.exception)
+        with patch("app.identification_sessions.save_photo", side_effect=OSError("disk full")):
+            at = self.capture()
         self.assertIn("could not be kept (disk full)", self.text(at.info))
-        self.assertIn("+100 XP", self.text(at.markdown))
+        self.assertIn("Pending verification", self.text(at.markdown))
         self.assertIsNone(self.app(page="History").dataframe[0].value["Photo"][0])
 
     def test_unreadable_database_shows_a_message_not_a_crash(self):
@@ -696,22 +626,38 @@ class TestUiStates(unittest.TestCase):
         self.assertFalse(at.exception, at.exception)
         self.assertIn("could not be opened or saved", self.text(at.error))
 
-    def test_real_mode_without_models_explains_setup(self):
-        env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp),
-               "WILDQUEST_CHECKPOINT": str(self.tmp / "missing.pt"),
-               "WILDQUEST_DETECTOR_BUNDLE": str(self.tmp)}
-        at = self.identify(self.app(env), env=env)
-        self.assertNotIn("Demo mode", self.text(at.info))
-        self.assertIn("--mode mock", self.text(at.error))
+    def test_real_classifier_resource_is_reused_across_both_pages(self):
+        from wildquest.detection import Detection
+        from wildquest.inference.adaptive import rank_probabilities
 
-    def test_real_mode_with_fake_pipeline(self):
-        env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp)}
-        pipeline = fake_provider(FakeDetector(), FakeClassifier(species=(17, 0), failures=(1,))).pipeline
-        with patch("app.providers.inference.build_real_pipeline", return_value=pipeline):
-            at = self.identify(self.app(env), data=fake_photo(), env=env)
-        self.assertIn("Found 1 animal", self.text(at.subheader))
-        self.assertIn("detected animal 2", self.text(at.warning))  # the partial failure
-        self.assertIn("+100 XP", self.text(at.markdown))
+        env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp),
+               "WILDQUEST_CHECKPOINT": str(self.tmp / "test-cache.pt")}
+        classifier = Mock()
+        probabilities = [.01 / 24] * 25
+        probabilities[17] = .99
+        classifier.predict_probabilities.return_value = rank_probabilities(
+            probabilities, [item.scientific_name for item in SPECIES],
+        )
+        with patch("app.providers.inference.load_app_classifier", return_value=classifier) as load,              patch("app.providers.inference.DetectorResource.detect",
+                   return_value=[(4, Detection("animal", .9, (5, 6, 43, 41)))]) as detect:
+            at = self.submit(self.app(env), env=env)
+            detect.assert_not_called()
+            with patch.dict(os.environ, env):
+                at.sidebar.radio(key="page").set_value("Wildlife Discovery").run()
+            self.submit(at, discovery=True, env=env)
+            with patch.dict(os.environ, env):
+                at.run()
+            load.assert_called_once()
+            detect.assert_called_once()
+        self.assertEqual(classifier.predict_probabilities.call_count, 3)
+        self.assertIn("Pending verification", self.text(at.markdown))
+
+    def test_real_mode_without_classifier_explains_setup(self):
+        env = {"WILDQUEST_MODE": "real", "WILDQUEST_DATA_DIR": str(self.tmp),
+               "WILDQUEST_CHECKPOINT": str(self.tmp / "missing.pt")}
+        at = self.submit(self.app(env), env=env)
+        self.assertNotIn("Demo mode", self.text(at.info))
+        self.assertIn("--mode mock", self.text(at.warning))
 
 
 if __name__ == "__main__":

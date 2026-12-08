@@ -28,13 +28,16 @@ def box_color(index: int) -> str:
 
 def draw_boxes(image: Image.Image, animals) -> Image.Image:
     """Return a copy of the image with a numbered box for each detected animal."""
+    return draw_detection_boxes(image, [animal.box for animal in animals])
+
+
+def draw_detection_boxes(image, boxes):
     out = image.copy()
     draw = ImageDraw.Draw(out)
     width, height = out.size
     line = max(2, round(min(width, height) / 150))
     font = ImageFont.load_default(size=max(12, round(min(width, height) / 20)))
-    for i, animal in enumerate(animals):
-        x0, y0, x1, y1 = animal.box
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
         rect = (x0 * width, y0 * height, x1 * width, y1 * height)
         color = box_color(i)
         draw.rectangle(rect, outline=color, width=line)

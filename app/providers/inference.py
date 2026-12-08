@@ -1,12 +1,8 @@
-"""Real species identification: the existing MegaDetector + EfficientNet pipeline (#11).
-
-The app never re-implements detection or classification. It loads the shared
-``InferencePipeline`` once, runs it on an uploaded photo, and converts the result
-into the UI response format documented in ``app/contracts.py``.
-"""
+"""V2 model resources and adapters for historical inference responses."""
 
 from dataclasses import asdict
-from pathlib import Path
+from functools import cached_property
+from importlib.metadata import PackageNotFoundError, version
 
 STAGE_LABELS = {
     "input": "The photo could not be read",
@@ -137,45 +133,159 @@ class RealInferenceProvider:
         return adapt_inference_result(self.pipeline.predict(image).to_dict())
 
 
-def check_model_files(config) -> None:
-    """Fail early, with setup instructions, if a model file is missing."""
-    missing = []
-    if not Path(config.checkpoint).is_file():
-        missing.append(f"classifier checkpoint: {config.checkpoint}")
-    if not (Path(config.detector_bundle) / "manifest.toml").is_file():
-        missing.append(f"MegaDetector bundle (manifest.toml): {config.detector_bundle}")
-    if missing:
-        raise ModelSetupError(
-            "Real mode needs the trained models, but these were not found:\n- "
-            + "\n- ".join(missing)
-            + "\n\nSee Code/docs/app_setup.md for setup, or start the clearly labelled demo "
-              "mode with: streamlit run app/streamlit_app.py -- --mode mock")
+def _package_versions(packages):
+    versions = {}
+    for package in packages:
+        try:
+            versions[package] = version(package)
+        except PackageNotFoundError:
+            continue
+    return versions
 
 
-def build_real_pipeline(config):
-    """Load MegaDetector and EfficientNet once. Raises ModelSetupError with a clear reason."""
-    check_model_files(config)
+def v2_provenance(config, experience, scenario):
+    """Resolve the effective policy without opening either model artifact."""
+    from app import REPO_ROOT
+    from app.species import SPECIES
+    from wildquest.inference.adaptive import AdaptivePolicy
+    from wildquest.inference.v2 import load_v2_config
+
+    discovery = experience == "discovery"
+    name = "inference_v2.json" if discovery else "identification_v2.json"
+    settings = load_v2_config(REPO_ROOT / "Code/configs" / name)
+    provenance = {
+        "provider": "v2-demo" if config.is_mock else "v2",
+        "evidence_version": 1,
+        "mode": settings["mode"],
+        "config": f"Code/configs/{name}",
+        "policy": asdict(AdaptivePolicy(**settings["policy"])),
+        "species": [item.scientific_name for item in SPECIES],
+    }
+    if config.is_mock:
+        from hashlib import sha256
+        from app.mock_data import DATA_DIR
+
+        provenance.update(scenario=scenario, fixture_sha256=sha256(
+            (DATA_DIR / "sample_responses.json").read_bytes()).hexdigest())
+        return provenance
+
+    provenance["runtime"] = _package_versions(("torch", "torchvision", "Pillow"))
+    provenance["classifier"] = {
+        **settings["classifier"], "device": config.classifier_device,
+        "checkpoint": str((REPO_ROOT / (config.checkpoint or settings["checkpoint"])).resolve()),
+    }
+    if discovery:
+        provenance["runtime"].update(_package_versions(
+            ("sparrow-engine", "sparrow-engine-gpu", "onnxruntime", "onnxruntime-gpu"),
+        ))
+        detector = settings["detector"]
+        provenance["detector"] = {
+            **detector, "device": config.detector_device,
+            "bundle": str((REPO_ROOT / (config.detector_bundle or detector["bundle"])).resolve()),
+        }
+    return provenance
+
+
+def load_app_classifier(settings):
+    from wildquest.inference.v2 import load_v2_classifier
+
+    metadata = {k: v for k, v in settings.items() if k not in {"checkpoint", "device"}}
     try:
-        from wildquest.detection.megadetector import MegaDetector, read_model_bundle
-        from wildquest.inference import EfficientNetClassifier, InferencePipeline
-    except ImportError as exc:
-        raise ModelSetupError(f"Model packages are not installed ({exc}). "
-                              "Install Code/requirements.txt.") from exc
-    bundle = Path(config.detector_bundle).resolve()
-    try:
-        read_model_bundle(bundle)
-        import sparrow_engine
-
-        sparrow_engine.init(device=config.detector_device, model_dir=str(bundle.parent))
-        active = sparrow_engine.active_device()
-        if active != config.detector_device:
-            raise RuntimeError(f"requested detector device {config.detector_device}, "
-                               f"but SPARROW-Engine is using {active}")
-        detector = MegaDetector(confidence_threshold=config.detector_threshold)
+        return load_v2_classifier({**settings, "classifier": metadata})
     except Exception as exc:
-        raise ModelSetupError(f"MegaDetector could not be loaded: {exc}") from exc
-    try:
-        classifier = EfficientNetClassifier(config.checkpoint, device=config.classifier_device)
-    except Exception as exc:
-        raise ModelSetupError(f"The species classifier could not be loaded: {exc}") from exc
-    return InferencePipeline(detector, classifier)
+        raise ModelSetupError(f"ConvNeXt-Small 384 could not be loaded: {exc}. "
+                              "See Code/docs/app_setup.md or start with --mode mock.") from exc
+
+
+class DetectorResource:
+    """Serialize calls to the process-global SPARROW engine and pin its configuration."""
+
+    def __init__(self):
+        from threading import Lock
+
+        self.lock = Lock()
+        self.settings = None
+        self.detector = None
+
+    def detect(self, settings, image):
+        from wildquest.inference.v2 import load_v2_detector
+
+        with self.lock:
+            if self.settings is not None and self.settings != settings:
+                raise ModelSetupError("MegaDetector settings changed. Restart Streamlit to use a different "
+                                      "device or bundle.")
+            if self.detector is None:
+                try:
+                    device = settings["device"]
+                    self.detector = load_v2_detector(
+                        {key: value for key, value in settings.items() if key != "device"}, device,
+                    )
+                    self.settings = dict(settings)
+                except Exception as exc:
+                    raise ModelSetupError(f"MegaDetector could not be loaded: {exc}. "
+                                          "See Code/docs/app_setup.md or start with --mode mock.") from exc
+            return self.detector.detect_indexed(image)
+
+
+class V2InferenceProvider:
+    """Bind resource access to the resolved policy used by a durable submission."""
+
+    def __init__(self, provenance, classifier_resource, detector_resource):
+        from wildquest.inference.adaptive import AdaptivePipeline, AdaptivePolicy
+
+        self.settings = provenance
+        self.classifier_resource = classifier_resource
+        self.detector_resource = detector_resource
+        self.is_mock = provenance["provider"] == "v2-demo"
+        self.pipeline = AdaptivePipeline(
+            self, provenance["species"], self, AdaptivePolicy(**provenance["policy"]),
+        )
+        if self.is_mock:
+            from app.mock_data import MockInferenceProvider
+
+            self.mock = MockInferenceProvider()
+
+    @cached_property
+    def _classifier(self):
+        # Retry setup on the next submission attempt. One failure applies to every crop in this attempt.
+        try:
+            return self.classifier_resource(self.settings["classifier"]), None
+        except Exception as exc:
+            return None, exc
+
+    def predict_probabilities(self, pixels):
+        resource, error = self._classifier
+        if error is not None:
+            raise error
+        classifier, lock = resource
+        with lock:
+            return classifier.predict_probabilities(pixels)
+
+    def detect_indexed(self, image):
+        if self.is_mock:
+            detections, errors = self.mock.detect_plan(image, self.settings["scenario"])
+            if errors:
+                raise RuntimeError(errors[0]["message"])
+            return list(detections)
+        return self.detector_resource().detect(self.settings["detector"], image)
+
+    def classify(self, pixels, index=None):
+        if not self.is_mock:
+            return self.pipeline.classify_pixels(pixels)
+
+        from wildquest.inference.adaptive import rank_probabilities
+
+        scenario = self.settings["scenario"]
+        response = self.mock.predict(b"", scenario=scenario)
+        if response["status"] == "error":
+            raise RuntimeError(response["message"])
+        detections = response["detections"]
+        if not detections:
+            detections = self.mock.predict(b"", scenario="uncertain")["detections"]
+        predictions = detections[0 if index is None else index]["predictions"]
+        remainder = (1 - sum(item["confidence"] for item in predictions))
+        remainder /= len(self.pipeline.species) - len(predictions)
+        probabilities = [remainder] * len(self.pipeline.species)
+        for item in predictions:
+            probabilities[item["class_id"]] = item["confidence"]
+        return rank_probabilities(probabilities, self.pipeline.species)

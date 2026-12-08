@@ -43,11 +43,12 @@ The database file and its folder are created on first use. `outputs/` is ignored
 | `confidence` | yes | Number in [0, 1] |
 | `observed_at` | yes | ISO-8601 with a timezone (`Z` or `±HH:MM`); stored in UTC. More than 10 minutes in the future is rejected |
 | `latitude`, `longitude` | no | Both or neither; [-90, 90] and [-180, 180] |
-| `image_ref` | no | Free text, e.g. a stored image path |
+| `image_ref` | no | Free text, such as a stored image reference |
+| `requires_verification` | yes for V2 discovery | Boolean. V2 discovery requests use `true` to require explicit verification. The legacy default is `false`. |
 
 Invalid events raise `ObservationError` with a message naming the field.
 
-Each detection from the inference pipeline (issue #11) becomes one event: `species_class_id` → `class_id`, classification confidence → `confidence`. Detector confidence and bounding boxes are not stored here.
+The V2 app queues one immutable event per finalized localized animal, using its suggested class and calibrated confidence. Detector metadata, crop coordinates and raw scores live in the app session tables. Photo-level suggestions are stored outside the journal. [Streamlit session persistence](app_integration.md)
 
 ## Rules
 
@@ -55,13 +56,13 @@ Each detection from the inference pipeline (issue #11) becomes one event: `speci
 
 | Status | When | XP |
 |---|---|---|
-| `VERIFIED` | `confidence >= review_threshold` (default 0.70), or approved by `review()` | Eligible |
-| `NEEDS_REVIEW` | `confidence < review_threshold` | None until approved |
+| `VERIFIED` | Explicit approval, or legacy threshold for events that permit automatic verification | Eligible |
+| `NEEDS_REVIEW` | V2 discovery, or legacy confidence below the review threshold | None until approved |
 | `REJECTED` | Rejected by `review()` | Never |
 
 `service.review(observation_id, approve=True|False)` decides a `NEEDS_REVIEW` observation. Approval applies the normal XP rules at review time. Repeating the same decision is a no-op. Reversing a decision, including rejecting an auto-verified observation, raises `ObservationError`. Awarded XP is never revoked.
 
-The 0.70 threshold is provisional. Issue #14 will recommend a value from validation data. Change it in `gamification.json`.
+V2 confidence acceptance is determined by the selected inference policy and has no effect on observation verification. The app saves all new V2 observations as pending. The existing service retains its legacy confidence behavior for historical callers.
 
 ### Encounters
 
@@ -117,7 +118,7 @@ A species counts as discovered only after a verified observation. Pending observ
 
 ## Storage
 
-The SQLite schema is versioned with `PRAGMA user_version` (currently 1). Opening a database with a newer schema fails instead of corrupting it.
+The SQLite schema uses `PRAGMA user_version`. Version 2 adds the verification requirement and rejects initial verified discovery inserts and XP inserts for unverified observations. The migration preserves existing observation IDs and awards.
 
 | Table | Contents |
 |---|---|
@@ -132,7 +133,7 @@ CHECK constraints repeat the main validation rules in the database.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `review_threshold` | 0.70 | Minimum confidence for automatic `VERIFIED` |
+| `review_threshold` | 0.70 | Minimum confidence for automatic verification of legacy events |
 | `first_discovery_xp` | 100 | XP for a new species |
 | `encounter_xp` | 10 | XP for a new encounter of a known species |
 | `encounter_window_hours` | 6 | Time window for one encounter |

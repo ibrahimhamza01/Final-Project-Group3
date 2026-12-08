@@ -1,95 +1,35 @@
-# App Integration (Issue #19)
+# Streamlit and adaptive inference
 
-This document explains how the Streamlit app connects to the inference pipeline (#11) and the observation and gamification service (#12), the design choices behind it, and the results of end-to-end testing. For installing and running the app, see [app_setup.md](app_setup.md).
+Photo Identification runs ConvNeXt-Small 384 on the oriented full image using the standalone policy. Wildlife Discovery uses the adaptive policy and MegaDetector V6. Both policies resolve through the production V2 loader. [Setup and artifact locations](app_setup.md) · [Selected policies](../experiments/classifier_improvement/results/selected_policies.json)
 
-Real mode uses the legacy MegaDetector and EfficientNet crop pipeline. The
-planned adapter for the opt-in V2 backend has separate evidence, review and
-persistent session requirements. [V2 Streamlit integration requirements](cv_pipeline_improvement.md#subsequent-streamlit-integration)
-
-## Architecture
-
-```
-Photo bytes → Identify → durable submission and detection plan (SQLite)
-                           │                 ↑
-                           └─► Inference provider → detect once, classify saved crops
-                           │
-                           └─► immutable event → ObservationService → observations and XP
-                                    ↑                                      │
-                                    └──────────── request and observation IDs
-                                                                           ↓
-                                                             Collection · History · Profile
-```
-
-| File | Role |
+| Accepted detections | Discovery evidence |
 |---|---|
-| `app/streamlit_app.py` | Shell: sidebar, navigation, demo banner, and the cached model loader |
-| `app/config.py` | `AppConfig`: defaults, then `WILDQUEST_*` environment variables, then CLI options |
-| `app/providers/inference.py` | Builds the real pipeline, checks model files, and adapts pipeline output to the UI contract |
-| `app/providers/observations.py` | Submits frozen events to `ObservationService` and checks journal links |
-| `app/identification_sessions.py` | Resumes detection, classification and saving and assembles the results |
-| `app/identification_store.py` | Owns the versioned session tables and transactional state updates |
-| `app/contracts.py` | The single prediction contract shared by the real and mock providers |
-| `app/photos.py` | Optional photo retention, thumbnails and location validation |
-| `app/components/` | Theme additions, status badges, labels and formatting |
-| `app/views/` | One module per page: `identify`, `collection`, `history`, `profile` |
-| `.streamlit/config.toml` | Theme (forest green on warm paper, serif headings) |
+| Zero | Whole-image suggestion when available. A successful empty plan is saved and creates no observations. |
+| One | The original detector box and a separate padded crop. The localized result combines the raw full-image and crop probabilities before calibration. |
+| Multiple | Each padded crop is classified independently. Whole-image evidence is stored and displayed separately. |
 
-## Design decisions
+Both the CLI and the app call the same V2 methods for plan geometry, probability validation, routing inputs, fusion, calibration and acceptance. The app uses the stages separately to commit progress. The shared classifier is cached per verified artifact and device and protected by a lock during inference. The app initializes SPARROW only on a discovery detector call and serializes access to its process-global runtime. Demo requests use fixtures with a separate database and photo directory.
 
-**Photo and animal identity.** The app identifies a submission by local profile and the full SHA-256 of the original upload bytes. Demo scenarios have separate identities in the demo database. The first usable detector result is published as a single plan with every valid half-open pixel box and a permanent animal ID for each box. All observation request IDs include the submission and animal IDs. The original detector index is kept for diagnostics. Two boxes of the same species have distinct identities and observations, and encounter rewards still come from the journal service.
+## Session state and recovery
 
-**Inference and result cards.** The shared pipeline exposes detection and per-box classification on the same oriented RGB pixels. The CLI still runs the whole pipeline and emits its original JSON format. Streamlit initializes models lazily and caches them by configuration. The app renders the persisted boxes on the oriented upload. The response contract checks unique animal and request IDs, and each card uses those IDs to show the matching journal status and XP.
+Each submission is keyed by the local profile, the original bytes' SHA-256 and the activity. Demo scenarios add a separate scope. The same original photo can have a gallery result and a discovery. Detection indices, original boxes, padded crop coordinates and the initial detection count persist before classification. SQLite gives each usable box a permanent animal ID and an observation request ID.
 
-**Retry and restart.** If detection fails before a plan exists, **Try again** retries the detector. A successful empty plan is a completed no-animal result. With a saved plan, retry classifies only unfinished crops using their original boxes. When classification succeeded and saving failed, the retry sends only unfinished journal events using the original user, species, confidence, UTC time, location and image reference. Re-upload the same bytes after a restart. A completed upload restores the results and current journal status without loading models or awarding XP.
+The session stores the raw whole-image vector and calibrated photo-level evidence. Each animal stores its raw crop vector and the final scoped evidence with the calibration temperature, source, disagreement and acceptance reasons. The submission pins the resolved policy, model artifact hashes, class ordering, paths, devices and package versions. Unfinished inference resumes with that configuration. If software, paths or devices change, restore the original configuration to continue model work. Saving or viewing committed results needs no model access.
 
-**Transactions and concurrency.** The app uses its own additive, versioned SQLite tables for submissions and animals. The existing version 1 journal schema, observation IDs, encounter relationships and XP ledger stay authoritative. Database locks are held only for short state changes. Concurrent workers can both attempt inference. The first persisted plan and the first successful classification for each animal win, and workers read the accepted state before recording. The journal transaction remains responsible for one observation per request and for awarding XP. If the journal commits before the app can save the observation link, a retry sends the identical event, receives a duplicate with zero new XP, and restores the link. A conflicting payload stays an explicit error and gets no badge or reward.
+If discovery finds only one animal and the full-image call fails, the successful crop can be displayed as provisional. The app waits for the full image before finalizing the fusion result or creating the journal request. Multiple-animal crop results can be finalized even when the full-image call or other crops fail. If the detector returns a mix of usable and invalid boxes, the usable plan commits and the invalid entries remain warnings. This retains the original routing count and identities.
 
-**Older journals.** If a photo has no session and matches a legacy request prefix, the app directs the user to the existing History entries. Old requests identified slots with a truncated fingerprint and did not persist the detection geometry. Legacy partial submissions stay as recorded, with their original journal rows and awards preserved.
+SQLite keeps transactions short. A concurrent request may do redundant inference, and only the first successful stage output commits. Workers use the committed plan and probabilities when assembling evidence. A journal request freezes the original time, location, image reference, suggested class, calibrated confidence and verification requirement. If a process exits after the journal commits but before the session records the link, replaying the same immutable request recovers the existing observation. A conflicting payload is surfaced and receives no new award.
 
-**Uncertain predictions stay pending.** The review threshold comes from `Code/configs/gamification.json` through `GamificationConfig`, so the UI text and the service always agree. Below the threshold an observation is `NEEDS_REVIEW`. It earns no XP, does not unlock the species, and is counted separately as "awaiting review".
+Saved submissions reopen from SQLite after restart. When photo retention is enabled, a discovery capture is stored as full-size lossless RGB so the app can validate the original pixel digest and resume. If photo retention fails, the observation can still use an empty image reference. Interrupted inference without the original pixels requires the original photo. Processed gallery photos are retained only as evidence. Byte changes from recapture, editing or re-encoding create a separate submission. Encounter rules remain available for explicitly reviewed records.
 
-**Observation time.** The app uses the photo's EXIF `DateTimeOriginal`, with `OffsetTimeOriginal` when present. It falls back to the upload time when there is no capture time or the capture time is more than 10 minutes in the future. The Identify page says which one was used.
+## Verification and migration
 
-**Privacy.**
-- Location is optional. It must be a complete, in-range latitude/longitude pair, and it is only used to separate encounters. The UI shows "📍 Shared" and never the coordinates.
-- Keeping a photo copy is optional and on by default. Copies are downsized to 1280 px and stored locally under `outputs/app/photos/`. If retention fails, the app explains the failure and freezes the event with an empty image reference. Retrying the observation keeps that reference.
-- `photo_path()` only accepts names the app wrote itself, so a stored `image_ref` cannot point outside the photo folder.
+Localized V2 discovery requests carry `requires_verification`. The service records them as `NEEDS_REVIEW` regardless of calibrated confidence. The observation database rejects any new verified V2 request and any XP ledger entry for an unverified observation. The app database additionally requires a matching frozen animal event with localized evidence. A gallery result and a photo-level discovery result cannot create those events. Only verified observations can unlock species or participate in verified encounter rules.
 
-**Demo and real data are separate.** Demo mode uses `demo.db` and `demo_photos/` and shows a banner on every page.
+Both SQLite schemas migrate additively under write locks. Existing observation IDs, encounters, rewards, and historical inference sessions remain readable. A previously recorded discovery is recovered as historical when the original bytes are submitted again. Earlier unfinished model stages use a different classifier and are kept as historical records. An already committed journal request can still be linked to its earlier session after an interruption. Earlier observation-only records remain in History. The app provides no reviewer controls in Stage 2.
 
-**Result cards.** Species, status badge and XP come first. Confidence bars, the top-3 table and detector confidence are inside a **Confidence details** expander.
+Stage 3 should attach reviewer decisions and any corrected species to the existing observation while keeping its suggested class and immutable request available for retries. Apply encounter rules, collection updates and ledger writes in the same transaction as an explicit approval. A correction needs a separate verified species field or decision record so an observation still matches its original request.
 
-**Accessibility.** Status is always shown as icon plus word (✅ Verified, 🕒 Needs review, ❌ Rejected), never by color alone. Box numbers in the photo match the numbered result cards. The layout stacks into one column on phone-width screens.
+## Verification runs
 
-## Automated tests
-
-The app contract, integration and identification-session suites use generated images, fake models, temporary SQLite databases and Streamlit AppTest. They cover detector reordering, failures at any crop position, storage interruptions before and after commit, concurrent workers, changed payload conflicts, legacy uploads and demo isolation. The existing inference and gamification suites also exercise the CLI and journal contracts.
-
-The reordered-detection regression starts with a failed Mallard crop and a saved Raccoon. The retry uses the original Mallard box and records one observation per species for 200 XP total. The fake detector would reverse its output on a second call, and the test asserts that it only runs once.
-
-## Manual end-to-end test (real mode)
-
-Original integration smoke test on Windows 11, CPU only, with MegaDetector `MDV6-yolov10-e` and the `efficientnet_b0_v1` checkpoint.
-
-| # | Scenario | Expected | Result |
-|---|---|---|---|
-| 1 | One animal (raccoon) | Box drawn, correct species, verified | ✅ Raccoon 100%, detector 91% |
-| 2 | Several animals (two fawns) | One box and card per animal | ✅ 2 × White-tailed Deer 100%, detector 98% |
-| 3 | First discovery | +100 XP, "New in your collection" | ✅ +100 XP, species count rose |
-| 4 | Second animal of the same species in the same photo | Same encounter, 0 XP | ✅ +100 total for two deer, not +200 |
-| 5 | Same species again within the encounter window | 0 XP with a reason | ✅ "Same encounter as an earlier sighting" |
-| 6 | Same photo uploaded again | Duplicate, nothing new saved | ✅ 0 XP, total unchanged |
-| 7 | No animal (blank image) | "No animal found", nothing saved | ✅ |
-| 8 | Corrupted file (text renamed to `.jpg`) | Clear error, no crash | ✅ "could not be read as an image" |
-| 9 | No GPS / no capture time | Upload time used, "location not shared" | ✅ |
-| 10 | Restart the app | XP, collection and history still present | ✅ |
-
-## Known limitations
-
-- **Identity applies to one byte-for-byte submission.** Re-encoded or edited uploads start new submissions, as do different photos of the same individual animal.
-- **Unfinished classification needs the original upload and model settings.** The history JPEG is a downsized copy. Session provenance records model paths, devices and detector threshold, so keep the original model files in place. Saving already classified animals works without the models.
-
-- **Closed set of 25 species.** The classifier always picks one of the 25 DMV species, even for animals outside that list. In testing, a house cat was labelled Raccoon at 90% and verified. The confidence analysis in #14 shows the same pattern: 64 validation errors had high confidence. Raising `review_threshold` to 0.90, as #14 recommends, would send more of these to review. Rejecting out-of-set animals entirely needs an open-set or "other animal" class.
-- **No reviewer screen yet.** `NEEDS_REVIEW` observations are stored and shown but cannot be approved or rejected in the app.
-- **Single local profile.** Each computer gets one `local-…` profile ID. There are no accounts or sync.
-- **CPU speed.** On CPU the first identification takes 10–30 seconds while the models load. Later photos take a few seconds each.
+The automated suite covers the app, inference contracts, SQLite migration and recovery, and XP invariants. Real-model Streamlit AppTest smoke runs on CPU and NVIDIA A10G used development validation photos `462023620`, `332318791` and `380309604`. The gallery result and each discovery's persisted whole-image and localized evidence matched the production V2 CLI exactly on each device. The discovery photos yielded one, three and zero boxes. Both runs loaded one classifier and one detector and stored four pending observations with zero XP. AppTest supplies image bytes directly to the camera widget. The CUDA detector reported CPU fallback for decoding its oriented PNG input while running the detector on the requested CUDA device.

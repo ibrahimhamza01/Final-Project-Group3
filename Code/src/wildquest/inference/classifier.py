@@ -1,17 +1,19 @@
 """Load the frozen EfficientNet-B0 classifier and predict species from animal crops."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import pickle
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import torch
 from PIL import Image
 
-from wildquest.classifier.dataset import LEGACY_PREPROCESSING, configured_transform, image_transforms
-from wildquest.classifier.model import build_model
+if TYPE_CHECKING:
+    import torch
 
 _CONFIG_DIR = Path(__file__).resolve().parents[3] / "configs"
 _CLASS_COUNT = 25
@@ -44,6 +46,8 @@ class ProbabilityResult:
 
 
 def _resolve_device(device: str | torch.device) -> torch.device:
+    import torch
+
     try:
         resolved = torch.device(device)
     except (TypeError, RuntimeError) as exc:
@@ -84,6 +88,8 @@ def _species_from_mapping(mapping: object, source: str) -> tuple[str, ...]:
 
 
 def _load_checkpoint(path: Path) -> dict:
+    import torch
+
     try:
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     except FileNotFoundError as exc:
@@ -104,6 +110,9 @@ class EfficientNetClassifier:
 
     def __init__(self, checkpoint_path: str | Path, *, device: str | torch.device = "cpu",
                  preprocessing_override: str | None = None):
+        from wildquest.classifier.dataset import LEGACY_PREPROCESSING, configured_transform, image_transforms
+        from wildquest.classifier.model import build_model
+
         self._device = _resolve_device(device)
         path = Path(checkpoint_path)
         checkpoint = _load_checkpoint(path)
@@ -174,6 +183,8 @@ class EfficientNetClassifier:
         return self._predict_batch((crop,), include_probabilities=include_probabilities)[0]
 
     def _predict_batch(self, images, *, include_probabilities):
+        import torch
+
         tensors = [self._input_tensor(image) for image in images]
         if not tensors:
             return []

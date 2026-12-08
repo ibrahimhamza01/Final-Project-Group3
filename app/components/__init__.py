@@ -13,11 +13,11 @@ GROUP_ICONS = {"Bird": "🐦", "Mammal": "🦊", "Reptile": "🐢", "Amphibian":
 GROUP_ORDER = ("Bird", "Mammal", "Reptile", "Amphibian")
 
 # Status is always shown as icon + word, never by color alone.
-STATUS_LABELS = {"VERIFIED": "✅ Verified", "NEEDS_REVIEW": "🕒 Needs review",
+STATUS_LABELS = {"VERIFIED": "✅ Verified", "NEEDS_REVIEW": "🕒 Pending verification",
                  "REJECTED": "❌ Rejected"}
 OUTCOME_LABELS = {"FIRST_DISCOVERY": "New species discovered", "NEW_ENCOUNTER": "New encounter",
                   "SAME_ENCOUNTER": "Same encounter", "DAILY_LIMIT_REACHED": "Daily limit reached",
-                  "PENDING_REVIEW": "Pending review", "REJECTED": "Rejected",
+                  "PENDING_REVIEW": "Pending verification", "REJECTED": "Rejected",
                   "DUPLICATE_REQUEST": "Already recorded",
                   "NO_XP": "No XP (repeat encounter or daily limit)"}
 

@@ -2,7 +2,7 @@
 
 WildQuest is a photo identification tool and wildlife field journal for Washington, D.C., Maryland, and Northern Virginia. It recognizes 25 selected species of birds, mammals, reptiles, and amphibians. [Species and class IDs](Code/configs/class_mapping.json)
 
-The Streamlit app accepts a photo, uses MegaDetector V6 to locate animals, and runs an EfficientNet-B0 species classifier on each crop. SQLite stores observations, XP, collection progress, and resumable identification sessions. [Application architecture](Code/docs/app_integration.md) · [Inference pipeline](Code/docs/inference_pipeline.md)
+In Streamlit, Photo Identification suggests a species from an uploaded image using ConvNeXt-Small 384. Wildlife Discovery uses a camera capture, MegaDetector V6, and the adaptive V2 policy to suggest a species for each localized animal. The journal keeps those observations pending verification with zero XP. [Application architecture](Code/docs/app_integration.md) · [Inference pipeline](Code/docs/inference_pipeline.md)
 
 ## Try the app
 
@@ -28,7 +28,7 @@ python -m pip install -r Code/requirements.txt -r app/requirements.txt
 python -m pip check
 ```
 
-Real mode uses the uploaded photo, the team's approved `best.pt` checkpoint, and the `MDV6-yolov10-e` detector bundle. [Real app setup and artifact paths](Code/docs/app_setup.md) · [Environment profiles and CUDA setup](Code/docs/reproducibility.md)
+Real mode uses the team's approved ConvNeXt `best.pt` checkpoint. Add the `MDV6-yolov10-e` bundle for Wildlife Discovery. [Real app setup and artifact paths](Code/docs/app_setup.md) · [Environment profiles and CUDA setup](Code/docs/reproducibility.md)
 
 The V2 backend and CLI use ConvNeXt-Small 384 for standalone identification
 and adaptive discovery. The CLI supports CUDA and CPU with the approved model

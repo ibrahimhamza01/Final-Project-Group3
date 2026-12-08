@@ -1,9 +1,6 @@
 # WildQuest V2 computer vision
 
-Streamlit uses the legacy crop pipeline and the existing observation and XP
-workflow. V2 is available through the backend library and CLI. Runtime checks
-use the frozen validation population. Formal V2 evaluation and Streamlit
-integration are pending.
+Streamlit and the CLI use shared V2 inference. The app persists photo-level and localized evidence separately, and discovery observations require explicit verification. Validation uses the frozen validation population. Formal V2 evaluation is pending. [Streamlit integration](app_integration.md)
 
 ## Inference contract
 
@@ -132,12 +129,9 @@ fixed latency sample, including detector confidences and boxes.
 
 Adaptive accepted accuracy was 95.31% at 92.88% acceptance coverage.
 
-### Subsequent Streamlit integration
+### Streamlit integration
 
-- Add an explicit V2 provider and route for identification and adaptive localization. Reuse the loaded models for each configured runtime. Keep existing sessions on their recorded backend and model provenance, including checkpoint and detector identities and their effective settings.
-- Render `whole_image` as photo-level evidence. Create animal cards only from entries in `localized` with a valid original detector box. Use `detection.box` for the source outline and `crop_box` for the classifier view. Both use EXIF-oriented pixels. Normalize by the oriented width and height at the UI boundary. Keep source, detector index, calibration metadata, probabilities, abstention and errors with the evidence. Handle `not_requested`, zero detections and detector failure as distinct localization outcomes.
-- Keep every V2 suggestion in a review-only flow until independently confirmed, including high-confidence localized suggestions. `ObservationService.record` uses confidence to determine immediate verification and XP and does not read V2 review flags. Gate submissions before that call. Preserve the calibrated confidence and use the existing verification and XP rules. Whole-image suggestions alone cannot create localized animals or enter the automatic observation path.
-- Persist the detection plan before classification or recording so recovery can reuse stable submission and animal IDs. Retain the full-image evidence needed to resume fusion against the same oriented upload and selected model settings. Preserve the app-generated observation request ID and exact payload across retries. A fresh inference can reorder detections. Its response-local `detection_id` and detector index are association keys within that response.
+Photo Identification and Wildlife Discovery use separate policies with one shared ConvNeXt classifier. Discovery persists its detection plan, raw scores and verification requirements before linking localized observations to History. [Session recovery and verification](app_integration.md)
 
 ### Subsequent V2 final evaluation
 

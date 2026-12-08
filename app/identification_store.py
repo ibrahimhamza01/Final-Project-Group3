@@ -8,9 +8,9 @@ from uuid import uuid4
 from app.photos import parse_location
 from app.providers.observations import StorageError, legacy_request_range, storage_message, utc_now
 from wildquest.observations import RequestConflictError
-from wildquest.observations.models import to_utc_text
+from wildquest.observations.models import DISCOVERY_REQUEST_PREFIX, to_utc_text
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identification_schema (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -60,6 +60,44 @@ CREATE TABLE IF NOT EXISTS identification_animals (
 """
 
 
+MIGRATION_V2 = (
+    "ALTER TABLE identification_sessions ADD COLUMN pixel_digest TEXT",
+    "ALTER TABLE identification_sessions ADD COLUMN whole_raw TEXT",
+    "ALTER TABLE identification_sessions ADD COLUMN whole_evidence TEXT",
+    "ALTER TABLE identification_sessions ADD COLUMN whole_error TEXT",
+    "ALTER TABLE identification_sessions ADD COLUMN accepted_detections INTEGER",
+    "ALTER TABLE identification_animals ADD COLUMN crop_box TEXT",
+    "ALTER TABLE identification_animals ADD COLUMN crop_raw TEXT",
+    "ALTER TABLE identification_animals ADD COLUMN localized_evidence TEXT",
+    """CREATE TRIGGER identification_v2_observation_requires_event
+       BEFORE INSERT ON observations
+       WHEN NEW.request_id GLOB 'app-discovery:*' AND NOT EXISTS (
+           SELECT 1 FROM identification_animals AS a
+           JOIN identification_sessions AS s ON s.id = a.submission_id
+           WHERE a.request_id = NEW.request_id AND s.scope LIKE 'v2-discovery:%'
+             AND s.user_id = NEW.user_id AND json_extract(a.event, '$.class_id') IS NEW.class_id
+             AND json_extract(a.event, '$.confidence') IS NEW.confidence
+             AND json_extract(a.event, '$.observed_at') IS NEW.observed_at
+             AND json_extract(a.event, '$.latitude') IS NEW.latitude
+             AND json_extract(a.event, '$.longitude') IS NEW.longitude
+             AND json_extract(a.event, '$.image_ref') IS NEW.image_ref)
+       BEGIN SELECT RAISE(ABORT, 'Discovery observation must match a persisted animal event'); END""",
+    """CREATE TRIGGER identification_v2_event_requires_evidence
+       BEFORE UPDATE OF event ON identification_animals
+       WHEN NEW.request_id GLOB 'app-discovery:*' AND NEW.event IS NOT NULL
+         AND (OLD.event IS NOT NULL OR NEW.localized_evidence IS NULL
+              OR json_extract(NEW.localized_evidence, '$.scope') IS NOT 'localized'
+              OR json_extract(NEW.localized_evidence, '$.detection_index') IS NOT NEW.detector_index
+              OR json_extract(NEW.localized_evidence, '$.classification.primary.class_id')
+                 IS NOT json_extract(NEW.event, '$.class_id')
+              OR json_extract(NEW.localized_evidence, '$.classification.primary.confidence')
+                 IS NOT json_extract(NEW.event, '$.confidence')
+              OR json_extract(NEW.event, '$.requires_verification') IS NOT 1
+              OR json_extract(NEW.event, '$.request_id') IS NOT NEW.request_id)
+       BEGIN SELECT RAISE(ABORT, 'Discovery requires immutable localized evidence'); END""",
+)
+
+
 def json_text(value):
     return json.dumps(value, allow_nan=False)
 
@@ -73,20 +111,24 @@ class IdentificationStore:
             version_table = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name = 'identification_schema'"
             ).fetchone()
-        if not version_table:
-            with self.connection(write=True) as db:
-                for statement in SCHEMA.strip().rstrip(";").split(";"):
-                    db.execute(statement)
-                db.execute(
-                    "INSERT INTO identification_schema VALUES (1, ?, ?) ON CONFLICT DO NOTHING",
-                    (SCHEMA_VERSION, mode),
-                )
-        with self.connection() as db:
+            schema = (db.execute("SELECT * FROM identification_schema WHERE singleton = 1").fetchone()
+                      if version_table else None)
+        if schema is not None and schema["version"] == SCHEMA_VERSION and schema["mode"] == mode:
+            return
+        with self.connection(write=True) as db:
+            for statement in SCHEMA.strip().rstrip(";").split(";"):
+                db.execute(statement)
+            db.execute("INSERT INTO identification_schema VALUES (1, 1, ?) ON CONFLICT DO NOTHING",
+                       (mode,))
             schema = db.execute("SELECT * FROM identification_schema WHERE singleton = 1").fetchone()
-        if schema is None or schema["version"] != SCHEMA_VERSION:
-            raise StorageError("This journal uses an unsupported identification schema.")
-        if schema["mode"] != mode:
-            raise StorageError("This journal belongs to a different identification mode.")
+            if schema["mode"] != mode:
+                raise StorageError("This journal belongs to a different identification mode.")
+            if schema["version"] == 1:
+                for statement in MIGRATION_V2:
+                    db.execute(statement)
+                db.execute("UPDATE identification_schema SET version = 2 WHERE singleton = 1")
+            elif schema["version"] != SCHEMA_VERSION:
+                raise StorageError("This journal uses an unsupported identification schema.")
 
     @contextmanager
     def connection(self, *, write=False):
@@ -101,7 +143,8 @@ class IdentificationStore:
             raise StorageError(storage_message(self.path, exc)) from exc
 
     def open_submission(self, user_id, fingerprint, scope, legacy_fingerprint, image_size,
-                        observed_at, time_source, latitude, longitude, keep_photo, provenance):
+                        observed_at, time_source, latitude, longitude, keep_photo, provenance,
+                        *, historical_scope=None, pixel_digest=None):
         """Return the canonical submission ID, or existing legacy observation IDs."""
         with self.connection(write=True) as db:
             existing = db.execute(
@@ -111,13 +154,22 @@ class IdentificationStore:
             ).fetchone()
             if existing:
                 return existing["id"], ()
-            legacy = db.execute(
-                """SELECT id FROM observations
-                   WHERE user_id = ? AND request_id >= ? AND request_id < ? ORDER BY id""",
-                (user_id, *legacy_request_range(user_id, legacy_fingerprint)),
-            ).fetchall()
-            if legacy:
-                return None, tuple(row["id"] for row in legacy)
+            if historical_scope is not None:
+                historical = db.execute(
+                    """SELECT id FROM identification_sessions
+                       WHERE user_id = ? AND fingerprint = ? AND scope = ?""",
+                    (user_id, fingerprint, historical_scope),
+                ).fetchone()
+                if historical:
+                    return historical["id"], ()
+            if legacy_fingerprint is not None:
+                legacy = db.execute(
+                    """SELECT id FROM observations
+                       WHERE user_id = ? AND request_id >= ? AND request_id < ? ORDER BY id""",
+                    (user_id, *legacy_request_range(user_id, legacy_fingerprint)),
+                ).fetchall()
+                if legacy:
+                    return None, tuple(row["id"] for row in legacy)
 
             latitude, longitude = parse_location(latitude, longitude)
             submission_id = uuid4().hex
@@ -125,11 +177,11 @@ class IdentificationStore:
             db.execute(
                 """INSERT INTO identification_sessions
                    (id, user_id, fingerprint, scope, width, height, observed_at, time_source,
-                    latitude, longitude, keep_photo, provenance, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    latitude, longitude, keep_photo, provenance, created_at, updated_at, pixel_digest)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (submission_id, user_id, fingerprint, scope, *image_size,
                  to_utc_text(observed_at), time_source, latitude, longitude, keep_photo,
-                 json_text(provenance), now, now),
+                 json_text(provenance() if callable(provenance) else provenance), now, now, pixel_digest),
             )
             return submission_id, ()
 
@@ -143,7 +195,8 @@ class IdentificationStore:
             ).fetchall()
         return session, animals
 
-    def save_plan(self, submission_id, detections, errors, provenance):
+    def save_plan(self, submission_id, detections, errors, provenance, *,
+                  accepted_count=None, crop_boxes=None):
         """Publish the whole plan atomically. A concurrent winning plan takes precedence."""
         if detections:
             state = "processing"
@@ -152,29 +205,65 @@ class IdentificationStore:
         with self.connection(write=True) as db:
             changed = db.execute(
                 """UPDATE identification_sessions
-                   SET state = ?, detection_errors = ?, provenance = ?, updated_at = ?
+                   SET state = ?, detection_errors = ?, provenance = ?, updated_at = ?, accepted_detections = ?
                    WHERE id = ? AND state IN ('pending', 'detector_failed')""",
                 (state, json_text(errors), json_text(provenance), to_utc_text(utc_now()),
-                 submission_id),
+                 accepted_count, submission_id),
             ).rowcount
             if changed:
                 for index, detection in detections:
                     animal_id = uuid4().hex
+                    prefix = DISCOVERY_REQUEST_PREFIX if crop_boxes is not None else "app-v2:"
                     db.execute(
                         """INSERT INTO identification_animals
-                           (id, submission_id, detector_index, box, detector_confidence, request_id)
-                           VALUES (?, ?, ?, ?, ?, ?)""",
+                           (id, submission_id, detector_index, box, detector_confidence, request_id, crop_box)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
                         (animal_id, submission_id, index, json_text(detection.box),
-                         detection.confidence, f"app-v2:{submission_id}:{animal_id}"),
+                         detection.confidence, f"{prefix}{submission_id}:{animal_id}",
+                         json_text(crop_boxes[index]) if crop_boxes is not None else None),
                     )
 
-    def save_classification(self, animal, predictions, error):
+    def recent(self, user_id, experience):
+        with self.connection() as db:
+            return db.execute(
+                """SELECT id, observed_at FROM identification_sessions
+                   WHERE user_id = ? AND scope LIKE ? ORDER BY updated_at DESC, id DESC""",
+                (user_id, f"v2-{experience}:%"),
+            ).fetchall()
+
+    def save_whole(self, submission_id, raw, evidence, error):
+        with self.connection(write=True) as db:
+            db.execute(
+                """UPDATE identification_sessions
+                   SET whole_raw = ?, whole_evidence = ?, whole_error = ?, updated_at = ?,
+                       state = CASE WHEN scope LIKE 'v2-gallery:%' AND ?
+                                    THEN 'complete' ELSE state END
+                   WHERE id = ? AND whole_evidence IS NULL""",
+                (json_text(raw) if raw is not None else None,
+                 json_text(evidence) if evidence is not None else None,
+                 json_text(error) if error else None, to_utc_text(utc_now()), evidence is not None,
+                 submission_id),
+            )
+
+    def save_crop(self, animal, raw, error):
         with self.connection(write=True) as db:
             changed = db.execute(
-                """UPDATE identification_animals SET predictions = ?, classification_error = ?
+                """UPDATE identification_animals SET crop_raw = ?, classification_error = ?
+                   WHERE id = ? AND crop_raw IS NULL""",
+                (json_text(raw) if raw is not None else None, json_text(error) if error else None,
+                 animal["id"]),
+            ).rowcount
+            if changed:
+                self._touch(db, animal["submission_id"])
+
+    def save_classification(self, animal, predictions, error, *, evidence=None):
+        with self.connection(write=True) as db:
+            changed = db.execute(
+                """UPDATE identification_animals SET predictions = ?, classification_error = ?, localized_evidence = ?
                    WHERE id = ? AND predictions IS NULL""",
                 (json_text(predictions) if predictions is not None else None,
-                 json_text(error) if error else None, animal["id"]),
+                 json_text(error) if error else None,
+                 json_text(evidence) if evidence is not None else None, animal["id"]),
             ).rowcount
             if changed:
                 self._touch(db, animal["submission_id"])

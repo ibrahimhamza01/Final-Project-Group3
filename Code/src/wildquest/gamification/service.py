@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-from wildquest.observations.models import (Observation, ObservationError, ObservationEvent,
+from wildquest.observations.models import (DISCOVERY_REQUEST_PREFIX, Observation, ObservationError, ObservationEvent,
                                            ObservationNotFoundError, RecordResult,
                                            RequestConflictError, Status, XPOutcome,
                                            load_species_names, to_utc_text)
@@ -66,7 +66,7 @@ class ObservationService:
     def record(self, event: Union[ObservationEvent, Mapping[str, Any]]) -> RecordResult:
         """Store one classified animal and award XP if it qualifies.
 
-        * confidence < review_threshold  -> NEEDS_REVIEW, no XP until ``review`` approves it
+        * explicit verification required or legacy confidence below threshold -> NEEDS_REVIEW
         * a retried request_id with the same payload -> DUPLICATE_REQUEST, nothing awarded
         * a reused request_id with a different payload -> RequestConflictError
         """
@@ -74,6 +74,8 @@ class ObservationService:
             event = ObservationEvent.from_dict(event, len(self.class_names))
         if not 0 <= event.class_id < len(self.class_names):
             raise ObservationError(f"class_id must be in [0, {len(self.class_names) - 1}]")
+        if event.request_id.startswith(DISCOVERY_REQUEST_PREFIX) and event.requires_verification is not True:
+            raise ObservationError("Discovery requests require explicit verification")
         now = self._now()
         if event.observed_at > now + timedelta(minutes=self.config.max_future_skew_minutes):
             raise ObservationError(
@@ -88,7 +90,7 @@ class ObservationService:
                         "observation")
                 return self._result(existing, XPOutcome.DUPLICATE_REQUEST, 0, False)
 
-            if event.confidence >= self.config.review_threshold:
+            if not event.requires_verification and event.confidence >= self.config.review_threshold:
                 observation = self.store.insert_observation(event, Status.VERIFIED, now)
                 outcome, points = self._apply_verified(observation, now)
             else:

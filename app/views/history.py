@@ -33,7 +33,7 @@ def render(config, observations):
     page_header("Observation history", "Every animal you've recorded, newest first.")
     rows = observations.history()
     if not rows:
-        st.info("No observations yet. Identify an animal to start your field journal.")
+        st.info("No observations yet. Submit a camera capture in Wildlife Discovery to start your field journal.")
         return
     seen = sorted({r["class_id"] for r in rows}, key=lambda c: SPECIES[c].common_name)
     f1, f2 = st.columns(2)
@@ -53,6 +53,7 @@ def render(config, observations):
         table_rows(shown, config.photo_dir), hide_index=True, width="stretch",
         height=min(row_height * len(shown) + 38 + 3, 640), row_height=row_height,
         column_config={
+            "Species": "Suggested / verified species",
             "Photo": st.column_config.ImageColumn("Photo", width="small"),
             "Confidence": st.column_config.ProgressColumn("Confidence", min_value=0,
                                                           max_value=1, format="percent"),

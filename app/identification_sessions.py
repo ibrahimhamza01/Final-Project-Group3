@@ -3,18 +3,21 @@
 import json
 from dataclasses import asdict
 from functools import cache
+from hashlib import sha256
 
 from app.contracts import ResponseError, parse_prediction
 from app.identification_store import IdentificationStore
 from app.mock_data import choose_scenario
-from app.photos import save_photo
-from app.providers.inference import describe_failure, normalize_box
+from app.photos import photo_path, save_photo
+from app.providers.inference import describe_failure, normalize_box, v2_provenance
 from app.providers.observations import StorageError, capture_time, choose_observed_at, photo_fingerprint, utc_now
 from app.species import SPECIES
 from wildquest.detection import Detection
 from wildquest.detection.crops import is_valid_pixel_box
 from wildquest.observations import ObservationError, RequestConflictError
-from wildquest.observations.models import ObservationEvent, from_utc_text, to_utc_text
+from wildquest.observations.models import (DISCOVERY_REQUEST_PREFIX, ObservationEvent,
+                                           from_utc_text, to_utc_text)
+from wildquest.inference.adaptive import AdaptivePipeline, AdaptivePolicy, PlannedAnimal, rank_probabilities
 
 
 def run_identification(inference, observations, data, image, filename, scenario=None,
@@ -149,13 +152,14 @@ def _response_animal(animal, size, predictions):
             "detector_confidence": animal["detector_confidence"], "predictions": predictions}
 
 
-def _resolve_retention(store, session, photo_dir, fingerprint, image):
+def _resolve_retention(store, session, photo_dir, fingerprint, image, *, lossless=False):
     image_ref = notice = None
     if session["keep_photo"]:
         try:
             if photo_dir is None:
                 raise ValueError("the photo folder is unavailable")
-            image_ref = save_photo(photo_dir, fingerprint, image)
+            image_ref = save_photo(photo_dir, fingerprint, image, lossless=True) if lossless else (
+                save_photo(photo_dir, fingerprint, image))
         except (OSError, ValueError) as exc:
             notice = (f"A copy of this photo could not be kept ({exc}). "
                       "Observations can still be saved without a photo.")
@@ -168,7 +172,8 @@ def _event(session, animal):
         {"request_id": animal["request_id"], "user_id": session["user_id"],
          "class_id": prediction["class_id"], "confidence": prediction["confidence"],
          "observed_at": session["observed_at"], "latitude": session["latitude"],
-         "longitude": session["longitude"], "image_ref": session["image_ref"]},
+         "longitude": session["longitude"], "image_ref": session["image_ref"],
+         "requires_verification": animal["request_id"].startswith(DISCOVERY_REQUEST_PREFIX)},
         len(SPECIES),
     )
     return dict(asdict(event), observed_at=to_utc_text(event.observed_at))
@@ -263,3 +268,257 @@ def _entry(store, observations, submission_id, is_mock, new_outcomes, recording_
             "has_location": session["latitude"] is not None, "retry_steps": retry_steps,
             "notices": [session["retention_notice"]] if session["retention_notice"] else [],
             "save_error": save_error, "recorded_count": sum(a["observation_id"] is not None for a in animals)}
+
+
+def _v2_scope(experience, is_mock, scenario):
+    mode = f"mock:{scenario or 'auto'}" if is_mock else "real"
+    return f"v2-{experience}:{mode}", mode
+
+
+def _check_session(session, observations, experience):
+    if (session is None or session["user_id"] != observations.user_id
+            or not session["scope"].startswith(f"v2-{experience}:")):
+        raise ValueError("This submission does not belong to this profile and activity.")
+
+
+def _planned(animal):
+    return PlannedAnimal(animal["detector_index"], _detection(animal),
+                         tuple(json.loads(animal["crop_box"])))
+
+
+def _decision_pipeline(provenance):
+    return AdaptivePipeline(None, provenance["species"], policy=AdaptivePolicy(**provenance["policy"]))
+
+
+def _saved_scores(text, pipeline):
+    return rank_probabilities(json.loads(text), pipeline.species) if text is not None else None
+
+
+def process_v2(config, observations, get_inference, experience, *, data=None, image=None,
+               filename="", scenario=None, latitude=None, longitude=None, keep_photo=False,
+               submission_id=None):
+    """Submit original pixels or resume a retained capture. Completed stages are first-write-wins."""
+    store = IdentificationStore(observations)
+    discovery = experience == "discovery"
+    if experience not in ("gallery", "discovery") or config.is_mock != observations.is_mock:
+        raise ValueError("Invalid inference activity or journal mode.")
+
+    @cache
+    def current_provenance(scenario):
+        return v2_provenance(config, experience, scenario)
+
+    opening = submission_id is None
+    if opening:
+        if data is None or image is None:
+            raise ValueError("Provide the original photo to start a submission.")
+        scope, historical = _v2_scope(experience, config.is_mock, scenario)
+        selected = (scenario or choose_scenario(data, filename)) if config.is_mock else None
+        legacy_digest = (photo_fingerprint(data + (scenario or "auto").encode())
+                         if config.is_mock else photo_fingerprint(data))
+        observed_at, time_source = choose_observed_at(
+            capture_time(data), utc_now(), observations.max_future_skew_minutes,
+        )
+        submission_id, legacy_ids = store.open_submission(
+            observations.user_id, photo_fingerprint(data), scope, legacy_digest if discovery else None,
+            image.size, observed_at, time_source, latitude, longitude, discovery and keep_photo,
+            lambda: current_provenance(selected),
+            historical_scope=historical if discovery else None,
+            pixel_digest=sha256(image.tobytes()).hexdigest(),
+        )
+        if legacy_ids:
+            return {"legacy_ids": legacy_ids, "retry_steps": []}
+    session, animals = store.snapshot(submission_id)
+    if opening and session is not None and not session["scope"].startswith("v2-"):
+        return _historical_entry(store, observations, session, animals)
+    _check_session(session, observations, experience)
+
+    pending_plan = discovery and session["state"] in ("pending", "detector_failed")
+    needs_pixels = pending_plan or session["whole_evidence"] is None or any(
+        animal["crop_raw"] is None for animal in animals)
+    provenance = json.loads(session["provenance"])
+    pipeline = _decision_pipeline(provenance)
+    new_outcomes, recording_errors = {}, {}
+    save_error = setup_error = None
+
+    retained = image is None and needs_pixels and session["image_ref"]
+    if retained:
+        from app.render import ImageLoadError, load_image
+
+        path = photo_path(config.photo_dir, session["image_ref"])
+        if path:
+            try:
+                image = load_image(path.read_bytes())
+            except (ImageLoadError, OSError):
+                setup_error = "The retained photo could not be read."
+    if image is not None and (image.size != (session["width"], session["height"])
+                              or sha256(image.tobytes()).hexdigest() != session["pixel_digest"]):
+        if not retained:
+            raise ValueError("The photo pixels differ from the original submission.")
+        setup_error = "The retained photo pixels differ from the original submission."
+        image = None
+
+    @cache
+    def backend():
+        provider = get_inference(provenance)
+        if provider.is_mock != observations.is_mock:
+            raise ResponseError("The inference provider does not match this journal mode.")
+        return provider
+
+    def inference_allowed():
+        nonlocal setup_error
+        if image is None:
+            return False
+        try:
+            if provenance != current_provenance(provenance.get("scenario")):
+                raise ValueError("Resume unfinished inference with the original model and policy settings.")
+        except (OSError, KeyError, ValueError) as exc:
+            setup_error = str(exc)
+            return False
+        return True
+
+    try:
+        if discovery and not session["retention_resolved"] and image is not None:
+            _resolve_retention(store, session, config.photo_dir, session["fingerprint"], image,
+                               lossless=True)
+        if needs_pixels and inference_allowed():
+            if session["whole_evidence"] is None:
+                try:
+                    raw = backend().classify(image)
+                    evidence = pipeline.whole_evidence(raw).to_dict()
+                except Exception as exc:
+                    store.save_whole(submission_id, None, None, _failure("classifier", exc))
+                else:
+                    store.save_whole(submission_id, raw.probabilities, evidence, None)
+            if pending_plan:
+                try:
+                    plan = backend().pipeline.detection_plan(image)
+                except Exception as exc:
+                    store.save_plan(submission_id, (), [_failure("detector", exc)], provenance,
+                                    crop_boxes={})
+                else:
+                    store.save_plan(
+                        submission_id, [(animal.index, animal.detection) for animal in plan.animals],
+                        [asdict(error) for error in plan.errors], provenance,
+                        accepted_count=plan.accepted_count,
+                        crop_boxes={animal.index: animal.crop_box for animal in plan.animals},
+                    )
+            session, animals = store.snapshot(submission_id)
+            for animal in animals:
+                if animal["crop_raw"] is not None:
+                    continue
+                crop_plan = _planned(animal)
+                stage = "crop"
+                try:
+                    crop = image.crop(crop_plan.crop_box)
+                    stage = "classifier"
+                    raw = backend().classify(crop, crop_plan.index)
+                except Exception as exc:
+                    store.save_crop(animal, None, _failure(stage, exc, crop_plan.index))
+                else:
+                    store.save_crop(animal, raw.probabilities, None)
+
+        if discovery:
+            session, animals = store.snapshot(submission_id)
+            single = session["accepted_detections"] == 1
+            full = _saved_scores(session["whole_raw"], pipeline) if single else None
+            for animal in animals:
+                if animal["crop_raw"] is None or animal["predictions"] is not None or (single and full is None):
+                    continue
+                crop = _saved_scores(animal["crop_raw"], pipeline)
+                evidence = pipeline.localized_evidence(_planned(animal), crop, full=full).to_dict()
+                store.save_classification(animal, evidence["classification"]["top3"], None, evidence=evidence)
+            session, animals = store.snapshot(submission_id)
+            for animal in animals:
+                if (animal["localized_evidence"] is not None and animal["observation_id"] is None
+                        and session["retention_resolved"]):
+                    _record(store, observations, session, animal, new_outcomes, recording_errors)
+    except StorageError as exc:
+        save_error = str(exc)
+
+    return _v2_entry(store, observations, submission_id, discovery, new_outcomes,
+                     recording_errors, save_error=save_error, setup_error=setup_error)
+
+
+def _historical_entry(store, observations, session, animals):
+    errors = {}
+    for animal in animals:
+        if animal["event"] is None or animal["observation_id"] is not None:
+            continue
+        try:
+            # An upgrade can reconcile links for commits from the previous app.
+            existing = observations.recorded_event(json.loads(animal["event"]))
+            if existing is not None:
+                store.mark_recorded(animal, existing["observation_id"])
+        except (ObservationError, StorageError) as exc:
+            errors[animal["id"]] = {"stage": "storage", "message": str(exc)}
+    entry = _entry(store, observations, session["id"], observations.is_mock, {}, errors, None)
+    entry.update(legacy_session=True, retry_steps=[])
+    return entry
+
+
+def _v2_entry(store, observations, submission_id, discovery, new_outcomes, recording_errors,
+              *, save_error=None, setup_error=None):
+    session, animals = store.snapshot(submission_id)
+    provenance = json.loads(session["provenance"])
+    pipeline = _decision_pipeline(provenance)
+    size = session["width"], session["height"]
+    whole = json.loads(session["whole_evidence"] or "null")
+    errors = json.loads(session["detection_errors"])
+    steps = []
+    if whole is None:
+        steps.append("whole-image classification")
+        if session["whole_error"]:
+            errors.append(json.loads(session["whole_error"]))
+    if discovery and session["state"] in ("pending", "detector_failed"):
+        steps.append("animal detection")
+    if any(animal["crop_raw"] is None for animal in animals):
+        steps.append("unfinished crop classification")
+    errors.extend(json.loads(animal["classification_error"]) for animal in animals
+                  if animal["classification_error"])
+
+    rows, pending_saves = [], False
+    for animal in animals:
+        evidence = json.loads(animal["localized_evidence"] or "null")
+        provisional = evidence is None and animal["crop_raw"] is not None
+        if provisional:
+            if session["accepted_detections"] != 1 or session["whole_raw"] is not None:
+                pending_saves = True
+            crop = _saved_scores(animal["crop_raw"], pipeline)
+            evidence = pipeline.localized_evidence(_planned(animal), crop).to_dict()
+        outcome = new_outcomes.get(animal["id"])
+        if animal["observation_id"] is not None:
+            try:
+                stored = observations.recorded_event(json.loads(animal["event"]), animal["observation_id"])
+                outcome = dict(outcome or stored, status=stored["status"], total_xp=stored["total_xp"])
+            except ObservationError as exc:
+                outcome = {"error": f"Observation conflict requires attention. {exc}"}
+            except StorageError as exc:
+                outcome = {"error": str(exc)}
+                pending_saves = True
+        elif animal["localized_evidence"] is not None:
+            error = (recording_errors.get(animal["id"])
+                     or json.loads(animal["recording_error"] or "null"))
+            if error is None or error["stage"] != "conflict":
+                pending_saves = True
+            if error:
+                outcome = {"error": error["message"]}
+        rows.append({"animal_id": animal["id"], "request_id": animal["request_id"],
+                     "box": normalize_box(_detection(animal).box, size),
+                     "detector_confidence": animal["detector_confidence"],
+                     "evidence": evidence, "provisional": provisional, "outcome": outcome})
+    if pending_saves or save_error:
+        steps.append("saving the submission")
+    return {"submission_id": submission_id, "whole": whole, "animals": rows,
+            "localization_failed": discovery and session["state"] in ("pending", "detector_failed"),
+            "retry_steps": steps, "warnings": [describe_failure(error) for error in errors],
+            "setup_error": setup_error, "save_error": save_error, "provenance": provenance,
+            "image_ref": session["image_ref"], "retention_notice": session["retention_notice"],
+            "observed_at": from_utc_text(session["observed_at"]), "time_source": session["time_source"],
+            "has_location": session["latitude"] is not None}
+
+
+def read_v2(observations, experience, submission_id):
+    store = IdentificationStore(observations)
+    session, _ = store.snapshot(submission_id)
+    _check_session(session, observations, experience)
+    return _v2_entry(store, observations, submission_id, experience == "discovery", {}, {})

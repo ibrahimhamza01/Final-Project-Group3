@@ -1,0 +1,377 @@
+"""Regression tests for the durable V2 application paths without external artifacts."""
+
+import io
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+from threading import Barrier, Lock
+from unittest.mock import Mock, patch
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from app.config import AppConfig
+from app.identification_sessions import process_v2, read_v2
+from app.identification_store import IdentificationStore, SCHEMA as SESSION_V1
+from app.providers.inference import DetectorResource, V2InferenceProvider
+from app.providers.observations import ObservationProvider, photo_fingerprint, utc_now
+from app.render import load_image
+from app.species import SPECIES
+from wildquest.detection import Detection
+from wildquest.gamification import ObservationService
+from wildquest.inference.adaptive import AdaptivePipeline, AdaptivePolicy, rank_probabilities
+from wildquest.observations import ObservationError, RequestConflictError
+from wildquest.observations.models import to_utc_text
+from wildquest.observations.store import SCHEMA as JOURNAL_V1
+
+SPECIES_NAMES = tuple(item.scientific_name for item in SPECIES)
+DETECTIONS = [
+    (12, Detection("animal", .9, (10, 10, 40, 40))),
+    (30, Detection("animal", .8, (60, 10, 90, 40))),
+]
+
+
+def scores(class_id, top=.94):
+    probabilities = [(1 - top) / 24] * 25
+    probabilities[class_id] = top
+    return rank_probabilities(probabilities, SPECIES_NAMES)
+
+
+class V2Sessions(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.config = AppConfig(data_dir=self.root)
+        self.observations = self.journal()
+        image = Image.new("RGB", (100, 60), "black")
+        image.paste("red", (0, 0, 50, 60))
+        image.paste("blue", (50, 0, 100, 60))
+        source = io.BytesIO()
+        image.save(source, format="PNG")
+        self.data = source.getvalue()
+        self.image = load_image(self.data)
+        self.classifier = Mock()
+        self.classifier.predict_probabilities.side_effect = self.prediction
+        self.resource = Mock(return_value=(self.classifier, Lock()))
+        self.detector = Mock()
+        self.detector.detect.return_value = DETECTIONS[:1]
+        self.detector_resource = Mock(return_value=self.detector)
+
+    def journal(self, config=None, user="alex"):
+        config = config or self.config
+        return ObservationProvider(config.db_path, config.gamification_config, user,
+                                   is_mock=config.is_mock)
+
+    def prediction(self, pixels):
+        if pixels.size == self.image.size:
+            return scores(17, .82)
+        return scores(17 if pixels.getpixel((0, 0))[0] else 0)
+
+    def backend(self, provenance):
+        return V2InferenceProvider(provenance, self.resource, self.detector_resource)
+
+    def submit(self, activity="discovery", *, config=None, backend=None, **kwargs):
+        return process_v2(config or self.config, self.observations, backend or self.backend, activity,
+                          data=self.data, image=self.image, filename="photo.png", **kwargs)
+
+    def assert_pending(self, count):
+        self.assertEqual(self.observations.summary()["total_xp"], 0)
+        self.assertEqual(self.observations.summary()["discovered_species"], 0)
+        self.assertEqual([row["status"] for row in self.observations.history()],
+                         ["NEEDS_REVIEW"] * count)
+
+    def test_gallery_has_no_detector_dependency_and_does_not_block_discovery(self):
+        config = replace(self.config, detector_bundle=self.root / "missing")
+        gallery = self.submit("gallery", config=config)
+        self.detector_resource.assert_not_called()
+        self.assertEqual(gallery["whole"]["source"], "full_image")
+        self.assertIsNone(gallery["whole"]["detection"])
+        self.assertEqual(gallery["animals"], [])
+        self.assertNotIn("detector", gallery["provenance"])
+        self.assertEqual(gallery["provenance"]["policy"]["confidence_threshold"], .7624612054683995)
+        self.assertEqual(gallery["provenance"]["classifier"]["arch"], "convnext_small")
+        self.assertEqual(gallery["provenance"]["classifier"]["resize_short_edge"], 439)
+        self.assertEqual(len(gallery["provenance"]["classifier"]["checkpoint_sha256"]), 64)
+        self.assert_pending(0)
+
+        discovery = self.submit()
+        self.assertNotEqual(discovery["submission_id"], gallery["submission_id"])
+        self.assertEqual(discovery["provenance"]["policy"]["confidence_threshold"], .6085495976827207)
+        self.assertEqual(discovery["provenance"]["detector"]["threshold"], .2)
+        self.assertEqual(self.resource.call_args_list[0], self.resource.call_args_list[1])
+        self.assertEqual(discovery["animals"][0]["evidence"]["source"], "fusion")
+        self.assert_pending(1)
+
+    def test_exact_cli_math_and_persisted_coordinates_for_all_routes(self):
+        for count in range(3):
+            with self.subTest(count=count):
+                self.observations = self.journal(user=f"route-{count}")
+                detections = DETECTIONS[:count]
+                self.detector.detect.return_value = detections
+                entry = self.submit()
+                detector = Mock()
+                detector.detect_indexed.return_value = detections
+                classifier = Mock()
+                classifier.predict_probabilities.side_effect = self.prediction
+                cli = AdaptivePipeline(classifier, SPECIES_NAMES, detector,
+                                       AdaptivePolicy(**entry["provenance"]["policy"]))
+                reference = cli.predict(self.image).to_dict()
+                local = [row["evidence"] for row in entry["animals"]]
+                self.assertEqual(local, json.loads(json.dumps(reference["localized"])))
+                self.assertEqual(entry["whole"], json.loads(json.dumps(reference["whole_image"])))
+                session, animals = IdentificationStore(self.observations).snapshot(entry["submission_id"])
+                self.assertEqual(session["accepted_detections"], count)
+                for row, planned in zip(animals, detections):
+                    self.assertEqual(row["detector_index"], planned[0])
+                    self.assertEqual(json.loads(row["box"]), list(planned[1].box))
+                    self.assertEqual(len(json.loads(row["crop_raw"])), 25)
+                    self.assertTrue(json.loads(row["event"])["requires_verification"])
+                self.assert_pending(count)
+
+    def test_detector_failure_retains_whole_image_and_retries_with_the_same_policy(self):
+        self.detector.detect.side_effect = [FileNotFoundError("missing detector"), DETECTIONS[:1]]
+        first = self.submit()
+        self.assertTrue(first["whole"])
+        self.assertIn("missing detector", first["warnings"][0])
+        self.assert_pending(0)
+        no_backend = Mock(side_effect=AssertionError("different device cannot run"))
+        changed = self.submit(config=replace(self.config, detector_device="cuda:0"), backend=no_backend)
+        self.assertIn("original model", changed["setup_error"])
+        no_backend.assert_not_called()
+        self.assertEqual(changed["whole"], first["whole"])
+
+        recovered = self.submit()
+        self.assertEqual(recovered["whole"], first["whole"])
+        self.assertEqual(recovered["submission_id"], first["submission_id"])
+        self.assertEqual(self.classifier.predict_probabilities.call_count, 2)  # full, then one crop
+        self.assert_pending(1)
+
+    def test_single_crop_is_provisional_until_whole_image_recovers(self):
+        self.classifier.predict_probabilities.side_effect = [RuntimeError("full failed"), scores(17), scores(0)]
+        first = self.submit(keep_photo=True)
+        animal, = first["animals"]
+        self.assertTrue(animal["provisional"])
+        self.assertEqual(animal["evidence"]["source"], "crop")
+        self.assert_pending(0)
+
+        reopened = self.journal()
+        second = process_v2(self.config, reopened, self.backend, "discovery",
+                            submission_id=first["submission_id"])
+        recovered, = second["animals"]
+        self.assertFalse(recovered["provisional"])
+        self.assertEqual(recovered["animal_id"], animal["animal_id"])
+        self.assertEqual(recovered["request_id"], animal["request_id"])
+        self.assertEqual(recovered["evidence"]["source"], "fusion")
+        self.assertTrue(recovered["evidence"]["disagreement"])
+        self.detector.detect.assert_called_once()
+        self.assertEqual(self.classifier.predict_probabilities.call_count, 3)
+        self.assert_pending(1)
+
+    def test_multi_crop_failure_retries_only_failed_animal_with_original_ids(self):
+        self.detector.detect.return_value = DETECTIONS
+        self.classifier.predict_probabilities.side_effect = [scores(2), RuntimeError("crop failed"),
+                                                            scores(0), scores(17)]
+        first = self.submit()
+        failed, successful = first["animals"]
+        self.assertIsNone(failed["evidence"])
+        self.assertEqual(successful["evidence"]["source"], "crop")
+        self.assert_pending(1)
+
+        mismatch = self.submit(config=replace(self.config, classifier_device="cuda:0"))
+        self.assertIn("original model", mismatch["setup_error"])
+        self.assertEqual(mismatch["animals"][1]["evidence"], successful["evidence"])
+
+        second = self.submit()
+        self.assertEqual([a["animal_id"] for a in first["animals"]],
+                         [a["animal_id"] for a in second["animals"]])
+        self.assertEqual(successful["outcome"]["observation_id"],
+                         second["animals"][1]["outcome"]["observation_id"])
+        self.assertEqual(second["animals"][1]["evidence"], successful["evidence"])
+        self.detector.detect.assert_called_once()
+        self.assertEqual(self.classifier.predict_probabilities.call_count, 4)
+        self.assert_pending(2)
+
+    def test_abstention_and_missing_artifacts_remain_distinct(self):
+        self.classifier.predict_probabilities.side_effect = [scores(17, .2)]
+        gallery = self.submit("gallery")
+        self.assertEqual(gallery["whole"]["identification_status"], "abstained")
+        self.assertIn("low_confidence", gallery["whole"]["review_reasons"])
+        self.assert_pending(0)
+
+        self.resource.side_effect = FileNotFoundError("checkpoint missing")
+        discovery = self.submit()
+        self.assertIsNone(discovery["whole"])
+        self.assertTrue(discovery["animals"])
+        self.assertIsNone(discovery["animals"][0]["evidence"])
+        self.assertIn("checkpoint missing", " ".join(discovery["warnings"]))
+        self.assert_pending(0)
+
+    def test_post_commit_interruption_recovers_immutable_event_without_loading_models(self):
+        with patch.object(IdentificationStore, "mark_recorded", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.submit()
+        self.assert_pending(1)
+        row, = IdentificationStore(self.observations).recent("alex", "discovery")
+        store = IdentificationStore(self.observations)
+        before = store.snapshot(row["id"])[1][0]
+        self.assertIsNone(before["observation_id"])
+        unavailable = Mock(side_effect=AssertionError("no inference needed for journal recovery"))
+        renewed = process_v2(self.config, self.journal(), unavailable, "discovery",
+                             submission_id=row["id"])
+        unavailable.assert_not_called()
+        self.assertEqual(renewed["animals"][0]["outcome"]["outcome"], "DUPLICATE_REQUEST")
+        after = store.snapshot(row["id"])[1][0]
+        self.assertEqual(after["event"], before["event"])
+        self.assertEqual(after["localized_evidence"], before["localized_evidence"])
+        self.assert_pending(1)
+
+    def test_restart_after_crop_commit_can_finalize_without_retained_pixels(self):
+        with patch.object(IdentificationStore, "save_classification", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.submit()
+        self.assert_pending(0)
+        row, = IdentificationStore(self.observations).recent("alex", "discovery")
+        before = read_v2(self.journal(), "discovery", row["id"])
+        self.assertEqual(before["retry_steps"], ["saving the submission"])
+        no_inference = Mock(side_effect=AssertionError("raw inference is already persisted"))
+        renewed = process_v2(self.config, self.journal(), no_inference, "discovery",
+                             submission_id=row["id"])
+        self.assertEqual(renewed["animals"][0]["evidence"]["source"], "fusion")
+        self.assertEqual(renewed["retry_steps"], [])
+        no_inference.assert_not_called()
+        self.assert_pending(1)
+
+    def test_concurrent_workers_use_one_canonical_plan_and_one_observation_per_animal(self):
+        barrier = Barrier(2)
+        def detect(*_):
+            barrier.wait(timeout=5)
+            return DETECTIONS
+        self.detector.detect.side_effect = detect
+        with ThreadPoolExecutor(2) as workers:
+            first, second = list(workers.map(lambda _: self.submit(), range(2)))
+        self.assertEqual(first["submission_id"], second["submission_id"])
+        for a, b in zip(first["animals"], second["animals"]):
+            self.assertEqual((a["animal_id"], a["request_id"]), (b["animal_id"], b["request_id"]))
+        self.assert_pending(2)
+
+    def test_completed_result_survives_changed_model_and_mock_isolation(self):
+        original = self.submit()
+        no_inference = Mock(side_effect=AssertionError("completed evidence must be reused"))
+        loaded = self.submit(config=replace(self.config, classifier_device="cuda:0"), backend=no_inference)
+        self.assertIsNone(loaded["setup_error"])
+        self.assertEqual(loaded["provenance"], original["provenance"])
+        self.assertEqual(loaded["whole"], original["whole"])
+        no_inference.assert_not_called()
+
+        demo = replace(self.config, mode="mock")
+        demo_observations = self.journal(demo)
+        with self.assertRaises(ValueError):
+            read_v2(demo_observations, "discovery", original["submission_id"])
+        entry = process_v2(demo, demo_observations, self.backend, "discovery",
+                           data=self.data, image=self.image, scenario="single")
+        self.assertNotEqual(original["submission_id"], entry["submission_id"])
+        self.assertEqual(entry["provenance"]["provider"], "v2-demo")
+        self.assert_pending(1)
+
+    def test_service_and_database_require_pending_and_scoped_evidence(self):
+        self.submit()
+        service = ObservationService(self.config.db_path)
+        self.addCleanup(service.close)
+        observation, = service.history("alex")
+        event = ObservationService(self.root / "standalone.db")
+        self.addCleanup(event.close)
+        from wildquest.observations.models import ObservationEvent, Status, XPOutcome
+
+        payload = observation.to_dict() | {"request_id": "app-discovery:missing-plan"}
+        candidate = ObservationEvent.from_dict(payload, 25)
+        with self.assertRaises(ObservationError):
+            event.record(replace(candidate, requires_verification=False))
+        with self.assertRaises(sqlite3.IntegrityError):
+            event.store.insert_observation(candidate, Status.VERIFIED, utc_now())
+        with self.assertRaises(sqlite3.IntegrityError):
+            service.record(candidate)  # This app database requires the immutable animal event.
+        with self.assertRaises(sqlite3.IntegrityError):
+            service.store.insert_award(observation, XPOutcome.FIRST_DISCOVERY, 100, utc_now())
+        with closing(sqlite3.connect(self.config.db_path)) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE observations SET status = 'VERIFIED' WHERE id = ?", (observation.id,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE observations SET requires_verification = 0 WHERE id = ?", (observation.id,))
+        with self.assertRaises(ObservationError):
+            event.record(payload | {"requires_verification": "false"})
+        with self.assertRaises(RequestConflictError):
+            service.record(observation.to_dict() | {"confidence": .41})
+        self.assert_pending(1)
+        # The existing explicit review API remains usable for a future reviewer workflow.
+        self.assertEqual(service.review(observation.id, approve=True).xp_awarded, 100)
+        self.assertEqual(service.review(observation.id, approve=True).xp_awarded, 0)
+
+    def test_v1_migration_preserves_existing_observations_xp_and_sessions(self):
+        fingerprint = photo_fingerprint(self.data)
+        moment = to_utc_text(utc_now())
+        with closing(sqlite3.connect(self.config.db_path)) as db, db:
+            db.executescript(JOURNAL_V1 + SESSION_V1 + "PRAGMA user_version=1;")
+            db.execute("INSERT INTO identification_schema VALUES (1, 1, 'real')")
+            db.execute("""INSERT INTO observations
+                          (id, request_id, user_id, class_id, confidence, observed_at, status, created_at)
+                          VALUES (1, 'historical-event', 'alex', 17, .94, ?, 'VERIFIED', ?)""",
+                       (moment, moment))
+            db.execute("""INSERT INTO xp_awards(observation_id,user_id,class_id,reason,points,awarded_at)
+                          VALUES (1, 'alex', 17, 'FIRST_DISCOVERY', 100, ?)""", (moment,))
+            db.execute("""INSERT INTO identification_sessions
+                       (id,user_id,fingerprint,scope,width,height,observed_at,time_source,keep_photo,
+                        provenance,state,created_at,updated_at)
+                       VALUES ('prior','alex',?,'real',100,60,?,'upload',0,'{}','processing',?,?)""",
+                       (fingerprint, moment, moment, moment))
+            db.execute("""INSERT INTO identification_animals
+                          (id, submission_id, detector_index, box, detector_confidence,
+                           predictions, request_id, event)
+                          VALUES ('old-animal', 'prior', 0, '[10,10,40,40]', .9, ?, 'historical-event', ?)""",
+                       (json.dumps([{"class_id": 17, "confidence": .94}]),
+                        json.dumps({"request_id": "historical-event", "user_id": "alex",
+                                    "class_id": 17, "confidence": .94, "observed_at": moment})))
+        with ThreadPoolExecutor(2) as workers:
+            list(workers.map(lambda _: IdentificationStore(self.journal()), range(2)))
+        old = self.submit()
+        self.assertTrue(old["legacy_session"])
+        self.assertEqual(old["submission_id"], "prior")
+        self.assertEqual(old["outcomes"][0]["observation_id"], 1)
+        self.assertEqual(self.observations.summary()["total_xp"], 100)
+        self.assertTrue(self.observations.collection()["species"][17]["discovered"])
+        self.assertFalse(self.observations.history()[0]["requires_verification"])
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            process_v2(self.config, self.journal(user="other"), self.backend, "discovery",
+                       submission_id="prior", data=self.data, image=self.image)
+        self.detector_resource.assert_not_called()
+        with closing(sqlite3.connect(self.config.db_path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (2,))
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+
+class ResourceTests(unittest.TestCase):
+    def test_process_detector_initializes_once_and_refuses_reconfiguration(self):
+        resource = DetectorResource()
+        detector = Mock()
+        detector.detect_indexed.return_value = []
+        settings = {"device": "cpu", "bundle": "/bundle", "kind": "megadetector"}
+        with patch("wildquest.inference.v2.load_v2_detector", return_value=detector) as load:
+            with ThreadPoolExecutor(4) as workers:
+                list(workers.map(lambda _: resource.detect(settings, None), range(4)))
+            load.assert_called_once_with({"bundle": "/bundle", "kind": "megadetector"}, "cpu")
+            self.assertEqual(detector.detect_indexed.call_count, 4)
+            with self.assertRaisesRegex(RuntimeError, "Restart Streamlit"):
+                resource.detect({**settings, "device": "cuda:0"}, None)
+
+
+if __name__ == "__main__":
+    unittest.main()
