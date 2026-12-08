@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.components import inject_css  # noqa: E402
 from app.config import load_config, local_user_id  # noqa: E402
+from app.identification_store import IdentificationStore  # noqa: E402
 from app.mock_data import SCENARIOS  # noqa: E402
 from app.providers.inference import (  # noqa: E402
     DetectorResource, V2InferenceProvider, load_app_classifier,
@@ -85,6 +86,7 @@ def main():
     observations = ObservationProvider(config.db_path, config.gamification_config, user_id,
                                        is_mock=config.is_mock)
     try:
+        IdentificationStore(observations)  # Check journal mode before rendering its contents.
         page, scenario = sidebar(observations, config)
         if config.is_mock:
             st.info("🧪 **Demo mode.** Predictions on this screen are mock data, not real "

@@ -52,14 +52,11 @@ def photo_path(photo_dir, image_ref):
     return path if path.is_file() else None
 
 
-def load_review_photo(photo_dir, capture):
+def load_retained_photo(photo_dir, capture):
     """Verify the locally retained capture against the pixels used for inference."""
     from app.render import ImageLoadError, load_image
-    from wildquest.detection.crops import is_valid_pixel_box
     from wildquest.observations import ObservationError
 
-    if capture is None:
-        raise ObservationError("This observation has no saved localized evidence.")
     path = photo_path(photo_dir, capture["image_ref"])
     if not path:
         raise ObservationError("The original capture is unavailable.")
@@ -70,6 +67,17 @@ def load_review_photo(photo_dir, capture):
     if (image.size != (capture["width"], capture["height"])
             or sha256(image.tobytes()).hexdigest() != capture["pixel_digest"]):
         raise ObservationError("The retained photo differs from the original capture.")
+    return image
+
+
+def load_review_photo(photo_dir, capture):
+    """Require verified pixels and usable box geometry for an observation review."""
+    from wildquest.detection.crops import is_valid_pixel_box
+    from wildquest.observations import ObservationError
+
+    if capture is None:
+        raise ObservationError("This observation has no saved localized evidence.")
+    image = load_retained_photo(photo_dir, capture)
     try:
         boxes = [tuple(json.loads(capture[key])) for key in ("box", "crop_box")]
     except (TypeError, ValueError) as exc:

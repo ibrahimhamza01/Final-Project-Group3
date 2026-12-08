@@ -61,6 +61,13 @@ def _git(root, *args):
 class TestEnvironmentChecks(unittest.TestCase):
     """Tests for Code/scripts/check_environment.py."""
 
+    def test_optional_defaults_match_selected_production_artifacts(self):
+        policies = (REPO_ROOT / "Code/experiments/classifier_improvement/results/selected_policies.json")
+        selected = json.loads(policies.read_text())
+        production = json.loads((REPO_ROOT / "Code/configs/inference_v2.json").read_text())
+        self.assertEqual(check_env.DEFAULT_CHECKPOINT, selected["full_image"]["checkpoint"])
+        self.assertEqual(check_env.DEFAULT_DETECTOR_BUNDLE, production["detector_bundle"])
+
     def test_missing_optional_artifacts_still_ok_when_deps_present(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

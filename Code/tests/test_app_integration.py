@@ -642,6 +642,22 @@ class TestUiStates(unittest.TestCase):
         self.assertEqual(self.text(first.subheader), self.text(reopened.subheader))
         self.assertEqual(len(self.app(page="History").dataframe[0].value), 1)
 
+    def test_saved_discovery_hides_an_altered_capture(self):
+        discovery = self.capture()
+        entry = discovery.session_state["result:discovery"][1]
+        retained = self.tmp / "demo_photos" / entry["image_ref"]
+        with Image.open(retained) as image:
+            size = image.size
+        Image.new("RGB", size, "green").save(retained)
+
+        reopened = self.app(page="Wildlife Discovery")
+        with patch.dict(os.environ, self.env):
+            reopened.selectbox(key="recent:discovery").set_value(entry["submission_id"]).run()
+        self.assertFalse(reopened.exception, reopened.exception)
+        self.assertIn("differs from the original capture", self.text(reopened.warning))
+        self.assertFalse(reopened.get("imgs"))
+        self.assertIn("Pending verification", self.text(reopened.markdown))
+
     def test_camera_review_correction_updates_every_view_without_inference(self):
         discovery = self.capture()
         entry = discovery.session_state["result:discovery"][1]
@@ -713,6 +729,16 @@ class TestUiStates(unittest.TestCase):
             at = AppTest.from_file(APP_PATH, default_timeout=60).run()
         self.assertFalse(at.exception, at.exception)
         self.assertIn("could not be opened or saved", self.text(at.error))
+
+    def test_mislabeled_demo_journal_is_blocked_before_rendering_profile(self):
+        self.capture()
+        at = self.app(page="Profile")
+        (self.tmp / "wildquest.db").write_bytes((self.tmp / "demo.db").read_bytes())
+        with patch.dict(os.environ, self.env | {"WILDQUEST_MODE": "real"}):
+            at.run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertIn("journal belongs to a different identification mode", self.text(at.error))
+        self.assertFalse(at.metric)
 
     def test_real_classifier_resource_is_reused_across_both_pages(self):
         from wildquest.detection import Detection

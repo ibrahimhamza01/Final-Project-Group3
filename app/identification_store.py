@@ -10,7 +10,7 @@ from app.providers.observations import StorageError, legacy_request_range, stora
 from wildquest.observations import RequestConflictError
 from wildquest.observations.models import DISCOVERY_REQUEST_PREFIX, to_utc_text
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identification_schema (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -97,19 +97,7 @@ MIGRATION_V2 = (
        BEGIN SELECT RAISE(ABORT, 'Discovery requires immutable localized evidence'); END""",
 )
 
-MIGRATION_V3 = (
-    """CREATE TRIGGER identification_v2_event_matches_capture
-       BEFORE UPDATE OF event ON identification_animals
-       WHEN NEW.request_id GLOB 'app-discovery:*' AND NEW.event IS NOT NULL AND NOT EXISTS (
-           SELECT 1 FROM identification_sessions AS s WHERE s.id = NEW.submission_id
-             AND s.scope LIKE 'v2-discovery:%' AND s.retention_resolved = 1
-             AND s.user_id IS json_extract(NEW.event, '$.user_id')
-             AND s.observed_at IS json_extract(NEW.event, '$.observed_at')
-             AND s.latitude IS json_extract(NEW.event, '$.latitude')
-             AND s.longitude IS json_extract(NEW.event, '$.longitude')
-             AND s.image_ref IS json_extract(NEW.event, '$.image_ref'))
-       BEGIN SELECT RAISE(ABORT, 'Discovery event must match its original capture'); END""",
-    """CREATE TRIGGER identification_v2_session_immutable
+SESSION_IMMUTABILITY_TRIGGER = """CREATE TRIGGER identification_v2_session_immutable
        BEFORE UPDATE ON identification_sessions
        WHEN OLD.scope LIKE 'v2-%' AND (
            NEW.id IS NOT OLD.id OR NEW.user_id IS NOT OLD.user_id
@@ -125,7 +113,21 @@ MIGRATION_V3 = (
                AND NEW.accepted_detections IS NOT OLD.accepted_detections)
            OR (OLD.whole_evidence IS NOT NULL AND
                (NEW.whole_evidence IS NOT OLD.whole_evidence OR NEW.whole_raw IS NOT OLD.whole_raw)))
-       BEGIN SELECT RAISE(ABORT, 'Submission input and committed evidence are immutable'); END""",
+       BEGIN SELECT RAISE(ABORT, 'Submission input and committed evidence are immutable'); END"""
+
+MIGRATION_V3 = (
+    """CREATE TRIGGER identification_v2_event_matches_capture
+       BEFORE UPDATE OF event ON identification_animals
+       WHEN NEW.request_id GLOB 'app-discovery:*' AND NEW.event IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM identification_sessions AS s WHERE s.id = NEW.submission_id
+             AND s.scope LIKE 'v2-discovery:%' AND s.retention_resolved = 1
+             AND s.user_id IS json_extract(NEW.event, '$.user_id')
+             AND s.observed_at IS json_extract(NEW.event, '$.observed_at')
+             AND s.latitude IS json_extract(NEW.event, '$.latitude')
+             AND s.longitude IS json_extract(NEW.event, '$.longitude')
+             AND s.image_ref IS json_extract(NEW.event, '$.image_ref'))
+       BEGIN SELECT RAISE(ABORT, 'Discovery event must match its original capture'); END""",
+    SESSION_IMMUTABILITY_TRIGGER,
     """CREATE TRIGGER identification_v2_animal_immutable
        BEFORE UPDATE ON identification_animals
        WHEN OLD.request_id GLOB 'app-discovery:*' AND (
@@ -146,6 +148,15 @@ MIGRATION_V3 = (
     """CREATE TRIGGER identification_v2_session_no_delete BEFORE DELETE ON identification_sessions
        WHEN OLD.scope LIKE 'v2-%'
        BEGIN SELECT RAISE(ABORT, 'Submission input and committed evidence are immutable'); END""",
+)
+
+MIGRATION_V4 = (
+    "DROP TRIGGER identification_v2_session_immutable",
+    """UPDATE identification_sessions AS s SET accepted_detections = NULL
+       WHERE scope LIKE 'v2-discovery:%' AND state = 'detector_failed'
+         AND accepted_detections IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM identification_animals AS a WHERE a.submission_id = s.id)""",
+    SESSION_IMMUTABILITY_TRIGGER,
 )
 
 
@@ -181,6 +192,9 @@ class IdentificationStore:
                     db.execute(statement)
             if schema["version"] < 3:
                 for statement in MIGRATION_V3:
+                    db.execute(statement)
+            if schema["version"] < 4:
+                for statement in MIGRATION_V4:
                     db.execute(statement)
                 db.execute("UPDATE identification_schema SET version = ? WHERE singleton = 1",
                            (SCHEMA_VERSION,))
@@ -271,6 +285,9 @@ class IdentificationStore:
             state = "processing"
         else:
             state = "detector_failed" if errors else "complete"
+        # Only a committed plan fixes the count used for routing, including a valid empty plan.
+        if state == "detector_failed":
+            accepted_count = None
         with self.connection(write=True) as db:
             changed = db.execute(
                 """UPDATE identification_sessions

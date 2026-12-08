@@ -15,7 +15,7 @@ python -m pip install -r app/requirements.txt
 python -m streamlit run app/streamlit_app.py -- --mode mock
 ```
 
-Open the app and choose a demo scenario in the sidebar. [localhost:8501](http://localhost:8501)
+Open the app and choose a demo scenario in the sidebar. [127.0.0.1:8501](http://127.0.0.1:8501)
 
 ## Develop and run real inference
 
@@ -28,7 +28,7 @@ python -m pip install -r Code/requirements.txt -r app/requirements.txt
 python -m pip check
 ```
 
-Real mode uses the team's approved ConvNeXt `best.pt` checkpoint. Add the `MDV6-yolov10-e` bundle for Wildlife Discovery. [Real app setup and artifact paths](Code/docs/app_setup.md) · [Environment profiles and CUDA setup](Code/docs/reproducibility.md)
+Real mode uses the team's approved ConvNeXt `best.pt` checkpoint and provenance. Add the `MDV6-yolov10-e` bundle for Wildlife Discovery. [App setup and EC2 SSH tunnel](Code/docs/app_setup.md) · [Environment profiles and CUDA setup](Code/docs/reproducibility.md) · [Stage 4 readiness and Stage 5 handoff](Code/docs/stage4_readiness.md)
 
 The V2 backend and CLI use ConvNeXt-Small 384 for standalone identification
 and adaptive discovery. The CLI supports CUDA and CPU with the approved model

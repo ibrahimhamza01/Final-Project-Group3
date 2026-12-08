@@ -1,12 +1,13 @@
 """Gallery identification and camera discovery."""
 
 import streamlit as st
+from wildquest.observations import ObservationError
 
 from app.components import REVIEW_LABELS, nice_time, page_header, pct, status_badge, xp_text
 from app.contracts import evidence_guesses
 from app.identification_sessions import process_v2, read_v2
 from app.identification_store import IdentificationStore
-from app.photos import photo_path
+from app.photos import load_retained_photo
 from app.providers.observations import StorageError, photo_fingerprint
 from app.render import ImageLoadError, box_color, draw_detection_boxes, load_image
 from app.species import SPECIES
@@ -167,13 +168,13 @@ def _recent(config, observations, get_inference, experience):
     if selected is None:
         return
     entry = read_v2(observations, experience, selected)
-    retained = photo_path(config.photo_dir, entry["image_ref"])
     image = None
-    if retained:
+    if entry["image_ref"]:
+        capture, _ = store.snapshot(selected)
         try:
-            image = load_image(retained.read_bytes())
-        except (ImageLoadError, OSError):
-            st.warning("The saved photo could not be opened.")
+            image = load_retained_photo(config.photo_dir, capture)
+        except ObservationError as exc:
+            st.warning(str(exc))
     # Storage reconciliation can run without pixels when an immutable result already exists.
     storage_pending = "saving the submission" in entry["retry_steps"]
     if _results(entry, image, experience == "discovery", key=selected,

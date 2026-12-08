@@ -4,7 +4,7 @@ The framework evaluates WildQuest's classifier on the frozen validation split an
 
 The current formal modes are the legacy standalone classifier and crop
 pipeline. V2 validation is available separately on the development split.
-[Requirements for formal V2 support](cv_pipeline_improvement.md#subsequent-v2-final-evaluation)
+[Stage 5 handoff for formal ConvNeXt evaluation](stage4_readiness.md#stage-5-handoff)
 
 ## Setup
 

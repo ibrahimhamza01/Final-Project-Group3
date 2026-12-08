@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
-from threading import Barrier, Lock
+from threading import Barrier, Event, Lock
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -22,7 +22,7 @@ from app.config import AppConfig
 from app.identification_sessions import process_v2, read_v2
 from app.identification_store import IdentificationStore, SCHEMA as SESSION_V1
 from app.providers.inference import DetectorResource, V2InferenceProvider
-from app.providers.observations import ObservationProvider, photo_fingerprint, utc_now
+from app.providers.observations import ObservationProvider, StorageError, photo_fingerprint, utc_now
 from app.render import load_image
 from app.species import SPECIES
 from wildquest.detection import Detection
@@ -37,6 +37,7 @@ DETECTIONS = [
     (12, Detection("animal", .9, (10, 10, 40, 40))),
     (30, Detection("animal", .8, (60, 10, 90, 40))),
 ]
+INVALID_DETECTIONS = [(0, Detection("animal", .9, (40, 40, 10, 10))), (1, None)]
 
 
 def scores(class_id, top=.94):
@@ -154,6 +155,109 @@ class V2Sessions(unittest.TestCase):
         self.assertEqual(recovered["submission_id"], first["submission_id"])
         self.assertEqual(self.classifier.predict_probabilities.call_count, 2)  # full, then one crop
         self.assert_pending(1)
+
+    def test_entirely_invalid_plan_can_retry_with_one_or_zero_detections(self):
+        for count in (1, 0):
+            with self.subTest(count=count):
+                self.observations = self.journal(user=f"retry-{count}")
+                self.detector.detect.side_effect = [INVALID_DETECTIONS, DETECTIONS[:count]]
+                first = self.submit()
+                store = IdentificationStore(self.observations)
+                submission_id = first["submission_id"]
+                session, animals = store.snapshot(submission_id)
+                self.assertEqual(session["state"], "detector_failed")
+                self.assertIsNone(session["accepted_detections"])
+                self.assertFalse(animals)
+                self.assertEqual(len(first["warnings"]), 2)
+                self.assertEqual(first["retry_steps"], ["animal detection"])
+                self.assert_pending(0)
+
+                recovered = self.submit()
+                self.assertEqual(recovered["submission_id"], submission_id)
+                self.assertEqual(recovered["whole"], first["whole"])
+                self.assertIsNone(recovered["save_error"])
+                self.assertFalse(recovered["retry_steps"])
+                self.assertEqual(len(recovered["animals"]), count)
+                if count:
+                    self.assertEqual(recovered["animals"][0]["evidence"]["source"], "fusion")
+                self.assertEqual(store.snapshot(submission_id)[0]["accepted_detections"], count)
+                with self.assertRaisesRegex(StorageError, "immutable"):
+                    with store.connection(write=True) as db:
+                        db.execute("UPDATE identification_sessions SET accepted_detections = 2 WHERE id = ?",
+                                   (submission_id,))
+                self.assert_pending(count)
+
+    def test_concurrent_invalid_and_successful_plans_preserve_the_success(self):
+        for failed_first in (True, False):
+            with self.subTest(failed_first=failed_first):
+                self.observations = self.journal(user=f"race-{failed_first}")
+                starting = Barrier(2, timeout=5)
+                first_saved = Event()
+                original_save = IdentificationStore.save_plan
+
+                def save_plan(store, submission_id, detections, errors, provenance, **kwargs):
+                    first = bool(errors) == failed_first
+                    if not first:
+                        self.assertTrue(first_saved.wait(5))
+                    original_save(store, submission_id, detections, errors, provenance, **kwargs)
+                    if first:
+                        first_saved.set()
+
+                def submit_attempt(detections):
+                    def detect(_settings, _image):
+                        starting.wait()
+                        return detections
+
+                    def backend(provenance):
+                        detector = Mock()
+                        detector.detect.side_effect = detect
+                        return V2InferenceProvider(provenance, self.resource, lambda: detector)
+
+                    return self.submit(backend=backend)
+
+                with patch.object(IdentificationStore, "save_plan", save_plan), ThreadPoolExecutor(2) as workers:
+                    invalid, valid = workers.map(submit_attempt, (INVALID_DETECTIONS, DETECTIONS[:1]))
+                self.assertEqual(invalid["submission_id"], valid["submission_id"])
+                self.assertIsNone(invalid["save_error"])
+                self.assertIsNone(valid["save_error"])
+                store = IdentificationStore(self.observations)
+                session, animals = store.snapshot(valid["submission_id"])
+                self.assertEqual(session["accepted_detections"], 1)
+                self.assertEqual(json.loads(session["detection_errors"]), [])
+                self.assertEqual([a["detector_index"] for a in animals], [12])
+                self.assert_pending(1)
+
+    def test_v3_migration_repairs_only_uncommitted_detection_counts(self):
+        with patch("app.identification_store.SCHEMA_VERSION", 3), patch("app.identification_store.MIGRATION_V4", ()):
+            self.detector.detect.side_effect = [INVALID_DETECTIONS, [], DETECTIONS[:1]]
+            failed = self.submit(keep_photo=True)
+            self.observations = self.journal(user="empty")
+            empty = self.submit()
+            self.observations = self.journal(user="committed")
+            committed = self.submit()
+            store = IdentificationStore(self.observations)
+            with store.connection(write=True) as db:
+                db.execute("UPDATE identification_sessions SET accepted_detections = 2 WHERE id = ?",
+                           (failed["submission_id"],))
+            before, _ = store.snapshot(failed["submission_id"])
+            successful_plans = [store.snapshot(result["submission_id"]) for result in (empty, committed)]
+
+        self.observations = self.journal()
+        store = IdentificationStore(self.observations)
+        after, _ = store.snapshot(failed["submission_id"])
+        self.assertEqual(dict(after), {**dict(before), "accepted_detections": None})
+        self.assertEqual([store.snapshot(result["submission_id"]) for result in (empty, committed)],
+                         successful_plans)
+        with self.assertRaisesRegex(StorageError, "immutable"):
+            with store.connection(write=True) as db:
+                db.execute("UPDATE identification_sessions SET accepted_detections = NULL WHERE id = ?",
+                           (committed["submission_id"],))
+        self.detector.detect.side_effect = None
+        self.detector.detect.return_value = []
+        recovered = process_v2(self.config, self.observations, self.backend, "discovery",
+                               submission_id=failed["submission_id"])
+        self.assertFalse(recovered["retry_steps"])
+        self.assertEqual(store.snapshot(failed["submission_id"])[0]["accepted_detections"], 0)
 
     def test_single_crop_is_provisional_until_whole_image_recovers(self):
         self.classifier.predict_probabilities.side_effect = [RuntimeError("full failed"), scores(17), scores(0)]
@@ -433,7 +537,7 @@ class V2Sessions(unittest.TestCase):
         self.detector_resource.assert_not_called()
         with closing(sqlite3.connect(self.config.db_path)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
-            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT version FROM identification_schema").fetchone(), (4,))
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
 
