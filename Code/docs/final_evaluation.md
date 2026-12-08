@@ -44,10 +44,10 @@ Primary recognition uses the complete attempted population. Raw conditional scor
 | ECE and reliability | Over available selected predictions, including abstentions. Use 15 equal-width confidence bins, left-closed and right-open except the last includes 1. Plot mean Top-1 confidence against observed Top-1 accuracy, and weight the absolute bin gaps by bin count divided by the available total. Empty bins contribute zero. |
 | Negative log-likelihood | Mean `-ln(max(p(true class), 1e-12))` over available selections, including abstentions. ECE and NLL are undefined if no predictions are available. A failure has no probability vector to score. |
 | Confidence distribution | Calibrated Top-1 confidence for available selections, with correct/incorrect counts in 20 equal-width display bins. The evidence records acceptance separately. |
-| Per-image latency | All attempts, measured from image decode through synchronized inference. Excludes integrity reads and hashes, model initialization outside the request, and serialization. The first request is included and identified separately. The detector can initialize its inference session lazily during that request. |
+| Per-image latency | All attempts, measured from image decode through synchronized inference. Excludes integrity reads and hashes, model initialization outside the request, and serialization. The first request is included and identified separately. P90 and P95 use nearest-rank percentiles. The detector can initialize its inference session lazily during that request. |
 | Runtime failures and partial failures | At least one recorded stage error, or at least one stage error plus returned evidence, respectively, divided by all attempts. A partial failure can still leave the required image-level route unavailable. Stage event totals can exceed affected-image totals. |
 
-The legacy image-IID percentile bootstrap can underestimate uncertainty when several photos belong to an iNaturalist observation. V2 reports image-weighted, non-stratified observation-cluster percentile intervals for raw all-attempt Top-1 and macro F1. Each draw resamples the observed number of observation clusters with replacement, retaining every photo in each drawn cluster. Missing observation IDs become singleton clusters and are counted in the audit. The candidate fixes 2,000 draws, seed 42, and linear 2.5th and 97.5th percentiles. In paired comparisons the same clusters are drawn for both modes. The two regional comparisons use independent draws only when the observation IDs are disjoint. The tool still reports regional point differences if the populations share an observation.
+The legacy image-IID percentile bootstrap can underestimate uncertainty when several photos belong to an iNaturalist observation. V2 reports image-weighted, non-stratified observation-cluster percentile intervals for raw all-attempt Top-1 and macro F1. Each draw resamples the observed number of observation clusters with replacement, retaining every photo in each drawn cluster. Missing observation IDs become singleton clusters and are counted in the audit. The candidate fixes 2,000 draws, seed 42, and nearest-rank 2.5th and 97.5th percentiles. In paired comparisons the same clusters are drawn for both modes. The two regional comparisons use independent draws only when the observation IDs are disjoint. The tool still reports regional point differences if the populations share an observation.
 
 The intervals describe an assumed observation-level sampling process. They cannot adjust for correlations among observations from the same observer, place, time or encounter, observation-ID errors, dataset curation, or model and threshold selection on development data. The 2,500-image validation population was used in development and selection and provides a reproducibility check. The General and DMV comparison is descriptive and does not identify the effect of geography. The closed-set labeled dataset has no object labels or representative unsupported-species and empty-scene population. It cannot establish object-level detector precision, recall, species accuracy, mAP or open-set risk.
 
@@ -99,20 +99,50 @@ All 467 regression tests passed on the A10G. Clean CPU passed 466 tests and skip
 | Frozen dataset manifest | `077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9` |
 | Frozen class mapping | `61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a` |
 
+### Reviewed-commit protocol candidates
+
+Both full validation runs used a clean checkout of `c9249c9e5ce46174d9fee8a130fed8aade45eeba` and the same NVIDIA A10G environment. Each verified all 2,500 validation images and reconciled every attempt. The strict matched comparison passed without compatibility overrides. GitHub's pull-request CI passed the CPU tests and repository checks for the reviewed head. [GitHub Actions run #15](https://github.com/ibrahimhamza01/WildQuest/actions/runs/48162976138)
+
+| Candidate config | Candidate file SHA-256 | Validation directory |
+|---|---|---|
+| [`final_evaluation_v2_standalone_v1.json`](../configs/final_evaluation_v2_standalone_v1.json) | `17c219dcd223cebc25906efbf8e3c3efd799752ddef22ac2a2938c7f6dcc8983` | `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-standalone/val` |
+| [`final_evaluation_v2_adaptive_v1.json`](../configs/final_evaluation_v2_adaptive_v1.json) | `ee0746726ac5d9d795e34081278ed8d0fcbc15bacd135d60a016b12d55cebf19` | `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-adaptive/val` |
+
+The candidates contain the exact observed protocol objects and retain `final_model_selected: false`. These hashes identify the unapproved files. Record the new hashes when team authorization changes that flag.
+
+The snapshots share 41 reviewed source-file hashes. The source inventory SHA-256 is `7a648e20f1c8560922adc49ecd67a8d0d7bce6b9dd4e1c9373f9e7eb4736805e` and the shared runtime SHA-256 is `b44b4ec9b18740a1cc52635ce4723685d5022d409617e607a385b6f272135e82`. The adaptive snapshot additionally records the live detector settings and available ONNX Runtime providers.
+
+| Validation check | Standalone | Adaptive |
+|---|---:|---:|
+| Raw Top-1 | 93.00% | 92.88% |
+| Raw Top-3 | 97.04% | 97.24% |
+| Raw macro F1 | 0.9299 | 0.9288 |
+| Abstention-aware Top-1 | 91.44% | 88.52% |
+| Abstention-aware Top-3 | 94.04% | 91.28% |
+| Accepted accuracy | 95.41% | 95.31% |
+| Acceptance coverage | 95.84% | 92.88% |
+| Localization coverage | Inapplicable | 80.76% |
+| Expected calibration error | 0.0291 | 0.0241 |
+| Negative log-likelihood | 0.3430 | 0.3517 |
+| Runtime failure images | 0 | 0 |
+| P95 request latency | 32.26 ms | 467.67 ms |
+
+Both modes matched the Stage 4 probability vectors and evidence exactly. See `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-parity.json`, `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-matched/comparison_summary.json`, and `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-audit.json` for the parity, comparison and reconciliation records.
+
 ### Team freeze and four future execution commands
 
-1. Review the candidate code and complete validation runs. Use the exact released code and environment for the final validation snapshots. Verify the candidate's artifact hashes and configuration values. Validation-only run IDs can be supplied on the command line.
-2. After team approval, copy each validated run's `evaluation_protocol` object into the corresponding versioned config as `frozen_protocol` and set `final_model_selected` to `true`. These two fields are intentionally unset for Stage 5A. Record the approved Git revision and both exact config-file SHA-256 digests along with the approval. Keep the `v2-standalone-formal-v1` and `v2-adaptive-formal-v1` run ID bases for the commands below. The source-code hashes in the snapshot let the team distinguish a dirty validation checkout from the exact released scientific implementation.
+1. Review the completed validation and exact candidate configuration hashes above. Preserve the reviewed source and the A10G runtime recorded in the snapshots.
+2. After explicit team authorization, set `final_model_selected` to `true` in each candidate and record the approval, reviewed source commit, and resulting config-file SHA-256 digests. Keep the `v2-standalone-formal-v1` and `v2-adaptive-formal-v1` run ID bases for the commands below.
 3. Each future invocation requires its own explicit split confirmation. It must use the approved runtime, canonical output root and complete population, with scientific settings from the frozen config. Each selection is preflighted and each image is hashed again immediately before decoding those bytes. The code binds the manifest and mapping hashes to the selected model and verifies checkpoint provenance and the detector manifest, labels and ONNX graph through the production loaders.
 4. The runner appends the split to the configured V2 run ID and reserves the result directory exclusively. A retry uses a separately authorized new ID. Preserve failed and interrupted results. Confirm the integrity report, complete reconciled outcome counts, report hashes, and completed state before comparative reporting.
 
 The following four commands are for a separately authorized held-out run after the freeze. The directory layout is `outputs/final_evaluation/<mode-run-id>-<split>/<split>/`.
 
 ```bash
-OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --split test --confirm-held-out test
-OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_adaptive_v1.json --split test --confirm-held-out test
-OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --split dmv_test --confirm-held-out dmv_test
-OMP_NUM_THREADS=2 python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_adaptive_v1.json --split dmv_test --confirm-held-out dmv_test
+OMP_NUM_THREADS=2 /home/ubuntu/dl-venv/bin/python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --split test --confirm-held-out test
+OMP_NUM_THREADS=2 /home/ubuntu/dl-venv/bin/python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_adaptive_v1.json --split test --confirm-held-out test
+OMP_NUM_THREADS=2 /home/ubuntu/dl-venv/bin/python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --split dmv_test --confirm-held-out dmv_test
+OMP_NUM_THREADS=2 /home/ubuntu/dl-venv/bin/python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_adaptive_v1.json --split dmv_test --confirm-held-out dmv_test
 ```
 
 These read completed result artifacts to generate comparison tables, plots and failure-stage summaries. General and DMV are reported independently. Matched comparisons require identical sample inventories, and differences are adaptive minus standalone.
