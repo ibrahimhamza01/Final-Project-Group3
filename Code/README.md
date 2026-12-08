@@ -79,7 +79,7 @@ python Code/scripts/run_wildlife_agent.py tool resolve_species --args name="Nort
 python Code/scripts/run_wildlife_agent.py assess --species "Northern Cardinal" --lat 38.90 --lon -77.04 --date 2026-11-20
 ```
 
-The first command needs no API key. See the [wildlife agent guide](docs/wildlife_agent.md) for setup, the request and response contracts, safety limits, and evaluation.
+The first command needs no keys. The second calls Claude Sonnet 4.5 on Amazon Bedrock and needs the course AWS keys in the environment. See the [wildlife agent guide](docs/wildlife_agent.md) for setup, the request and response contracts, safety limits, and evaluation.
 
 ## CV Pipeline Validation
 

@@ -15,8 +15,9 @@ database. Examples:
     python Code/scripts/run_wildlife_agent.py request --file request.json
     python Code/scripts/run_wildlife_agent.py tool resolve_species --args name=robin
 
-`tool` calls one wildlife data tool directly and needs no API key. Every other command
-needs the key named by `api_key_env` in the config (ANTHROPIC_API_KEY by default).
+`tool` calls one wildlife data tool directly and needs no keys. Every other command calls
+the language model. By default that is Claude Sonnet 4.5 on Amazon Bedrock, which needs
+AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN in the environment.
 """
 
 import argparse

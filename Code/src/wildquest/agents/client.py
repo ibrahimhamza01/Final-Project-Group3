@@ -3,7 +3,8 @@
 The agent only ever talks to `LLMClient.complete`. Each provider class converts the
 neutral conversation into that provider's HTTP format, so changing the model or the
 provider is a configuration change. Requests use the standard library (`urllib`), which
-keeps the agent free of third-party dependencies.
+keeps the agent free of third-party dependencies. Amazon Bedrock requests are signed with
+AWS Signature Version 4, also written with the standard library.
 
 Neutral conversation messages:
     {"role": "user", "content": "text"}
@@ -13,14 +14,21 @@ Neutral conversation messages:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from urllib.parse import quote, urlsplit
 
 ANTHROPIC_VERSION = "2023-06-01"
+BEDROCK_ANTHROPIC_VERSION = "bedrock-2023-05-31"
+AWS_KEY_ENV = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
+AWS_TOKEN_ENV = "AWS_SESSION_TOKEN"
 RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
 
 
@@ -92,17 +100,23 @@ class AnthropicClient(_HttpClient):
     """Claude through the Anthropic Messages API."""
 
     def complete(self, system, messages, tools, max_tokens=None) -> LLMResponse:
-        payload = {
-            "model": self.config.model,
+        payload = {"model": self.config.model, **self._body(system, messages, tools, max_tokens)}
+        headers = {"x-api-key": self._api_key, "anthropic-version": ANTHROPIC_VERSION}
+        reply = self._send(self.config.api_base_url.rstrip("/") + "/v1/messages",
+                           headers, payload)
+        return self._parse(reply)
+
+    def _body(self, system, messages, tools, max_tokens):
+        return {
             "max_tokens": max_tokens or self.config.max_output_tokens,
             "system": system,
             "messages": [self._message(m) for m in messages],
             "tools": [{"name": t["name"], "description": t["description"],
                        "input_schema": t["parameters"]} for t in tools],
         }
-        headers = {"x-api-key": self._api_key, "anthropic-version": ANTHROPIC_VERSION}
-        reply = self._send(self.config.api_base_url.rstrip("/") + "/v1/messages",
-                           headers, payload)
+
+    @staticmethod
+    def _parse(reply) -> LLMResponse:
         blocks = reply.get("content")
         if not isinstance(blocks, list):
             raise LLMError("The model reply has no content")
@@ -129,6 +143,91 @@ class AnthropicClient(_HttpClient):
         return {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": r["id"], "content": r["content"],
              "is_error": bool(r.get("is_error"))} for r in message["results"]]}
+
+
+@dataclass(frozen=True)
+class AwsCredentials:
+    access_key_id: str
+    secret_access_key: str = field(repr=False)
+    session_token: str = field(default="", repr=False)
+
+
+def _hmac(key: bytes, text: str) -> bytes:
+    return hmac.new(key, text.encode("utf-8"), hashlib.sha256).digest()
+
+
+def sigv4_headers(url: str, body: bytes, credentials: AwsCredentials, region: str,
+                  service: str, now: datetime) -> dict:
+    """Headers that sign one JSON POST with AWS Signature Version 4.
+
+    `url` must already be percent-encoded. As AWS requires for every service except S3,
+    the path is encoded once more for the canonical request.
+    """
+    parts = urlsplit(url)
+    amz_date = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    day = amz_date[:8]
+    signed = {"content-type": "application/json", "host": parts.netloc,
+              "x-amz-date": amz_date}
+    if credentials.session_token:
+        signed["x-amz-security-token"] = credentials.session_token
+    names = sorted(signed)
+    canonical = "\n".join([
+        "POST", quote(parts.path or "/", safe="/~"), parts.query,
+        "".join(f"{name}:{signed[name].strip()}\n" for name in names),
+        ";".join(names), hashlib.sha256(body).hexdigest()])
+    scope = f"{day}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope,
+                         hashlib.sha256(canonical.encode("utf-8")).hexdigest()])
+    key = ("AWS4" + credentials.secret_access_key).encode("utf-8")
+    for part in (day, region, service, "aws4_request"):
+        key = _hmac(key, part)
+    signature = hmac.new(key, to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    headers = {name: value for name, value in signed.items() if name != "host"}
+    headers["authorization"] = (f"AWS4-HMAC-SHA256 Credential={credentials.access_key_id}/"
+                                f"{scope}, SignedHeaders={';'.join(names)}, "
+                                f"Signature={signature}")
+    return headers
+
+
+class BedrockClient(AnthropicClient):
+    """Claude through Amazon Bedrock (InvokeModel), signed with the caller's AWS keys.
+
+    The request and reply bodies are Anthropic's Messages format, so only the address,
+    the version field and the signature differ from `AnthropicClient`.
+    """
+
+    def __init__(self, config, credentials: AwsCredentials, *, post=post_json,
+                 sleep=time.sleep, now=lambda: datetime.now(timezone.utc)):
+        self._credentials, self._now = credentials, now
+
+        def signed_post(url, headers, payload, timeout):
+            # Signed on every attempt, so a retry carries a fresh timestamp. The body is
+            # serialised exactly as post_json sends it.
+            body = json.dumps(payload).encode("utf-8")
+            auth = sigv4_headers(url, body, self._credentials, config.aws_region, "bedrock",
+                                 self._now())
+            return post(url, {**headers, **auth}, payload, timeout)
+
+        super().__init__(config, "", post=signed_post, sleep=sleep)
+
+    @property
+    def url(self) -> str:
+        return (f"{self.config.bedrock_endpoint}/model/"
+                f"{quote(self.config.model, safe='')}/invoke")
+
+    def complete(self, system, messages, tools, max_tokens=None) -> LLMResponse:
+        payload = {"anthropic_version": BEDROCK_ANTHROPIC_VERSION,
+                   **self._body(system, messages, tools, max_tokens)}
+        try:
+            reply = self._send(self.url, {}, payload)
+        except LLMError as exc:
+            if getattr(exc, "status", None) in (401, 403):
+                error = LLMError(f"{exc} (Check the AWS keys: keys from the AWS access portal "
+                                 "expire after a few hours.)")
+                error.status = exc.status
+                raise error from exc
+            raise
+        return self._parse(reply)
 
 
 class OpenAICompatibleClient(_HttpClient):
@@ -187,9 +286,20 @@ class OpenAICompatibleClient(_HttpClient):
 CLIENTS = {"anthropic": AnthropicClient, "openai_compatible": OpenAICompatibleClient}
 
 
+def aws_credentials(environ) -> AwsCredentials:
+    """Read AWS keys from the standard environment variables."""
+    key_id, secret = ((environ.get(name) or "").strip() for name in AWS_KEY_ENV)
+    if not key_id or not secret:
+        raise LLMError("No AWS keys found. Set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and "
+                       "AWS_SESSION_TOKEN from the AWS access portal.")
+    return AwsCredentials(key_id, secret, (environ.get(AWS_TOKEN_ENV) or "").strip())
+
+
 def build_client(config, environ=None, **options):
     """Create the client named by `config.provider`, reading the key from the environment."""
     environ = os.environ if environ is None else environ
+    if config.provider == "bedrock":
+        return BedrockClient(config, aws_credentials(environ), **options)
     api_key = (environ.get(config.api_key_env) or "").strip()
     if not api_key:
         raise LLMError(f"No API key found. Set the {config.api_key_env} environment variable.")

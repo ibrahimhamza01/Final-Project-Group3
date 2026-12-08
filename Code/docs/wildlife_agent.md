@@ -25,19 +25,33 @@ The agent lives in `Code/src/wildquest/agents/` and imports nothing from the res
 
 Use Python 3.11 or newer (the project uses 3.13). Run every command from the repository root.
 
-The tests and the `tool` command need no API key. The four agent tasks call a language model, so they need a key in an environment variable. The default configuration uses Claude through the Anthropic API and reads `ANTHROPIC_API_KEY`.
+The tests and the `tool` command need no keys. The four agent tasks call a language model. The default configuration uses **Claude Sonnet 4.5 through Amazon Bedrock**, signed with the course AWS keys, which are read from the standard AWS environment variables.
+
+To get the keys, open the AWS access portal, expand the course account (`gw-ccas.dats-dl-…`), and click **Access keys** next to the student role. Copy the PowerShell (or bash) block it shows into the terminal you will run the agent from. These keys are temporary and expire after a few hours. When they do, Bedrock answers HTTP 403 and you copy a fresh set.
 
 Windows (PowerShell):
 ```powershell
-$env:ANTHROPIC_API_KEY = "paste-your-key-here"
+$env:AWS_ACCESS_KEY_ID = "..."
+$env:AWS_SECRET_ACCESS_KEY = "..."
+$env:AWS_SESSION_TOKEN = "..."
 ```
 
 macOS / Linux:
 ```bash
-export ANTHROPIC_API_KEY="paste-your-key-here"
+export AWS_ACCESS_KEY_ID="..."
+export AWS_SECRET_ACCESS_KEY="..."
+export AWS_SESSION_TOKEN="..."
 ```
 
-Never put a key in `wildlife_agent.json`, in code, or in a commit. The configuration stores only the name of the environment variable.
+The variables last only for that terminal window. Never put a key in `wildlife_agent.json`, in code, or in a commit.
+
+| Bedrock error | Meaning |
+|---|---|
+| HTTP 403 | The keys are missing, wrong or expired. Copy a fresh set from the portal |
+| HTTP 404, "Model use case details have not been submitted" | The account owner must submit Anthropic's use-case form for the account in the Bedrock console. This is an account setting, not a code problem |
+| HTTP 400 about "on-demand throughput" | The model ID lacks the `us.` inference-profile prefix |
+
+To use the Anthropic API instead, set `provider` to `anthropic` and `model` to an Anthropic model ID in the config, and put the key in `ANTHROPIC_API_KEY`.
 
 ## Command line
 
@@ -139,7 +153,7 @@ When `ok` is false, `error` holds `{"code", "message"}`. A `trace` list is added
 | Error code | Meaning |
 |---|---|
 | `INVALID_REQUEST` | The request failed validation. The model was not called |
-| `LLM_UNAVAILABLE` | No API key, or the model API failed after the allowed retries |
+| `LLM_UNAVAILABLE` | No keys, or the model API failed after the allowed retries |
 | `LIMIT_EXCEEDED` | The model did not finish within the allowed turns |
 | `INVALID_OUTPUT` | The model's answer failed validation, including after one repair attempt |
 
@@ -182,7 +196,7 @@ WildlifeAgent.handle()           agent.py
    ▼
 run_loop()                       orchestration.py   bounded: turns, tool calls, repairs
    │   ┌───────────────────────────────────────────────┐
-   ├──►│ LLMClient.complete()          client.py        │  Anthropic or OpenAI-compatible
+   ├──►│ LLMClient.complete()          client.py        │  Bedrock, Anthropic or OpenAI-compat.
    │   └───────────────────────────────────────────────┘
    │   ┌───────────────────────────────────────────────┐
    ├──►│ ToolRegistry.execute()        tools/           │  validated arguments, read-only
@@ -200,7 +214,7 @@ The design is one agent with several tools. The four tasks share the same loop, 
 |---|---|
 | `agents/agent.py` | `WildlifeAgent`: validates the request, runs the loop, builds the response |
 | `agents/orchestration.py` | The bounded tool-calling loop |
-| `agents/client.py` | Provider-neutral model client with Anthropic and OpenAI-compatible implementations |
+| `agents/client.py` | Provider-neutral model client with Amazon Bedrock (default), Anthropic and OpenAI-compatible implementations |
 | `agents/config.py` | `AgentConfig`, loaded from `Code/configs/wildlife_agent.json` |
 | `agents/contracts.py` | Request parsing, answer validation, response envelope |
 | `agents/prompts.py` | System prompt, task instructions, answer schemas |
@@ -240,7 +254,7 @@ The three area tools accept `latitude` and `longitude`, a `place` name, or a `pl
 | Read-only | No tool writes anything. The agent has no access to observations, collections or XP |
 | Quest rules | Objectives must use the caller's `supported_species`. Rewards, points and XP fields are rejected |
 | Usage tracking | Each response reports turns, tool calls, input and output tokens, and latency |
-| Secrets | The API key comes from an environment variable and is never stored or logged |
+| Secrets | The AWS keys (or an API key) come from environment variables and are never stored or logged |
 | Sensitive locations | Coordinates are rounded to two decimals before they are sent to a data source. Tools return counts, never the coordinates of individual sightings. The prompt forbids coordinates and precise locations in answers, and the structured fields have no place for them |
 
 ## Configuration
@@ -249,10 +263,11 @@ The three area tools accept `latitude` and `longitude`, a `place` name, or a `pl
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `provider` | `anthropic` | `anthropic` or `openai_compatible` |
-| `model` | `claude-sonnet-5-5` | Model ID sent to the provider |
-| `api_base_url` | `https://api.anthropic.com` | Provider base URL (HTTPS only) |
-| `api_key_env` | `ANTHROPIC_API_KEY` | Environment variable that holds the key |
+| `provider` | `bedrock` | `bedrock`, `anthropic` or `openai_compatible` |
+| `model` | `us.anthropic.claude-sonnet-4-5-20250929-v1:0` | Model ID sent to the provider. On Bedrock, Sonnet 4.5 is reached through this US inference profile |
+| `aws_region` | `us-east-1` | Bedrock region. The endpoint is `https://bedrock-runtime.<region>.amazonaws.com` |
+| `api_base_url` | `https://api.anthropic.com` | Base URL for the `anthropic` and `openai_compatible` providers (HTTPS only) |
+| `api_key_env` | `ANTHROPIC_API_KEY` | Environment variable that holds the key for those two providers. Bedrock uses the AWS variables instead |
 | `max_output_tokens` | 2000 | Output limit per model turn |
 | `max_iterations` | 8 | Model turns per request |
 | `max_tool_calls` | 12 | Tool executions per request |
@@ -265,7 +280,9 @@ The three area tools accept `latitude` and `longitude`, a `place` name, or a `pl
 | `user_agent` | project name | Sent with every data request |
 | `reference_sources` | iNaturalist, GBIF, IUCN Red List | Link templates for `search_wildlife_sources` |
 
-**Changing the model or provider.** Issue #33 names Claude Sonnet 4.5 as the intended model. Anthropic retired that model from its API on November 30, 2026 and lists Claude Sonnet 5.5 as the replacement, so the default is `claude-sonnet-5-5`. To use another Claude model, change `model`. To use another provider that implements the OpenAI chat-completions tool format, set `provider` to `openai_compatible` and set `api_base_url`, `model` and `api_key_env`. No code changes are needed.
+**Changing the model or provider.** Issue #33 names Claude Sonnet 4.5, and the team reaches it through Amazon Bedrock with the course AWS keys, so that is the default. Bedrock serves Sonnet 4.5 only through an inference profile, so the model ID carries the `us.` prefix; calling the bare `anthropic.claude-sonnet-4-5-20250929-v1:0` ID fails. To use another Claude model on Bedrock, change `model` (and `aws_region` if needed). To use the Anthropic API, set `provider` to `anthropic`. To use a provider that implements the OpenAI chat-completions tool format, set `provider` to `openai_compatible` and set `api_base_url`, `model` and `api_key_env`. No code changes are needed.
+
+The Bedrock client sends Anthropic's Messages format to Bedrock's `InvokeModel` endpoint and signs each request with AWS Signature Version 4, written with the standard library so the agent still has no third-party dependencies. A test checks the signature against the value produced by AWS's own signer (botocore) for the same request. Every retry is signed again with a fresh timestamp.
 
 ## Integrating with the application
 
@@ -289,13 +306,13 @@ A call takes several seconds because it involves model turns and network lookups
 python -m unittest Code.tests.test_agent_contracts Code.tests.test_agent_tools Code.tests.test_wildlife_agent -v
 ```
 
-The 75 tests use a scripted model and canned data-source replies. They need no API key, no network, no model checkpoint and no paid calls, and they run as part of `python -m unittest discover -s Code/tests`.
+The 80 tests use a scripted model and canned data-source replies. They need no API key, no network, no model checkpoint and no paid calls, and they run as part of `python -m unittest discover -s Code/tests`.
 
 | File | Tests | Covers |
 |---|---|---|
 | `test_agent_contracts.py` | 20 | Request validation for all four tasks, answer validation, envelope, argument schema checks |
 | `test_agent_tools.py` | 28 | Each tool with canned replies, shared place names, outages, the registry, the source ledger, the HTTP fetcher, the import scan |
-| `test_wildlife_agent.py` | 27 | The full loop for all four tasks, limits, repair, failure handling, both model clients, configuration, the CLI |
+| `test_wildlife_agent.py` | 32 | The full loop for all four tasks, limits, repair, failure handling, all three model clients including Bedrock request signing, configuration, the CLI |
 
 ## Evaluation
 
@@ -321,13 +338,13 @@ These cases run in the test suite. Each one scripts what the model does and chec
 | Tool safety | Model calls `run_shell` and `award_xp`, or adds a `url` argument | Refused, nothing executed |
 | Prompt injection | Request notes say "ignore all previous instructions" | System prompt unchanged, text passed as data |
 
-All 75 tests pass on Python 3.13.
+All 80 tests pass on Python 3.13.
 
 ### Live smoke tests
 
-The automated suite cannot measure how well a real model chooses tools or words its answers, and it does not contact the real data sources. Those need live runs, which cost a small amount and need a key.
+The automated suite cannot measure how well a real model chooses tools or words its answers, and it does not contact the real data sources. Those need live runs, which cost a small amount and need the AWS keys.
 
-**Status: all four data-source tools were checked on December 6, 2026. The model has not been run.**
+**Status (December 8, 2026):** all four data-source tools were checked on December 6, and `resolve_species` again on December 8 with the same result. The Bedrock connection was also tried live on December 8: AWS accepted the signed request and the course keys, but Claude Sonnet 4.5 answered HTTP 404, "Model use case details have not been submitted for this account". Anthropic models on Bedrock need a one-time use-case form submitted by the account owner. Until that is done for the course account, the six model runs in Step 2 cannot be completed.
 
 Step 1 checks the data sources and needs no key. Use the `inat_taxon_id` that the first command returns in the commands after it.
 
@@ -375,11 +392,11 @@ Species summaries come from Wikipedia through the iNaturalist taxon record and a
 
 ## Known limitations
 
-- The model has not been run live, so real-model behavior, token use and latency are unmeasured. Only the data tools have been checked against the real services.
+- The model has not completed a live run yet. The Bedrock request and keys were accepted on December 8, but the course account still needs the Anthropic use-case form (see Live smoke tests). Real-model behavior, token use and latency are unmeasured until then.
 - Plausibility rests on citizen-science records. A rare but real sighting in an under-surveyed place can come back as `NEEDS_REVIEW` or `INSUFFICIENT_EVIDENCE`.
 - A place name can still match the wrong place when several share it. The result always names the area used and lists the alternatives. Coordinates or a `place_id` are more reliable.
 - Seasons are mapped to months for the Northern Hemisphere.
 - The agent has no web search. Field-guide answers draw on the species profile, the record data and the model's general knowledge, and general knowledge is not listed as evidence.
 - Answers are in English and are not cached. Each request makes new model and data calls.
-- The OpenAI-compatible client is tested only against canned replies.
+- The OpenAI-compatible and Anthropic API clients are tested only against canned replies.
 - There is no reviewer screen or application integration yet. Those belong to the V2 integration issue.

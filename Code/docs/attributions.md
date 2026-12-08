@@ -19,7 +19,7 @@ WildQuest uses 25,000 photos from the October 27, 2026 iNaturalist Open Dataset 
 | iNaturalist API | The wildlife agent reads taxonomy, species profiles, record counts and monthly histograms at run time. Observation data belongs to its contributors under the license each one chose. Every answer lists the iNaturalist pages it used. [API documentation](https://api.inaturalist.org/v1/docs/) |
 | GBIF API | The agent reads the GBIF backbone taxonomy and occurrence counts at run time. GBIF-mediated data is shared under CC0, CC BY or CC BY-NC by each publisher. [API documentation](https://techdocs.gbif.org/en/openapi/) · [Terms of use](https://www.gbif.org/terms) |
 | Wikipedia | Species summaries reach the agent through iNaturalist taxon records and are attributed to Wikipedia in each answer. Text is available under CC BY-SA. |
-| Claude (Anthropic API) | The default language model for the agent. The model and provider are configurable. [Wildlife agent guide](wildlife_agent.md) |
+| Claude Sonnet 4.5 (Anthropic, through Amazon Bedrock) | The default language model for the agent, reached with the course AWS account. The model and provider are configurable. [Wildlife agent guide](wildlife_agent.md) |
 
 ## Additional software
 

@@ -1,26 +1,32 @@
 """Settings for the wildlife agent, loaded from Code/configs/wildlife_agent.json.
 
-The language-model provider and model ID are configuration, not code. The API key is
-never stored here: `api_key_env` names the environment variable that holds it.
+The language-model provider and model ID are configuration, not code. Keys are never
+stored here: `api_key_env` names the environment variable that holds an API key, and the
+`bedrock` provider reads the standard AWS_* environment variables.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from urllib.parse import urlparse
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs/wildlife_agent.json"
-PROVIDERS = ("anthropic", "openai_compatible")
+PROVIDERS = ("bedrock", "anthropic", "openai_compatible")
+AWS_REGION_PATTERN = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+$")
 
 
 @dataclass(frozen=True)
 class AgentConfig:
-    # Language model. Change these three to switch model or provider.
-    provider: str = "anthropic"
-    model: str = "claude-sonnet-5-5"
+    # Language model. Claude Sonnet 4.5 through Amazon Bedrock, using the course AWS keys.
+    # Sonnet 4.5 is only served through an inference profile, hence the "us." prefix.
+    provider: str = "bedrock"
+    model: str = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    aws_region: str = "us-east-1"
+    # Used only by the anthropic and openai_compatible providers.
     api_base_url: str = "https://api.anthropic.com"
     api_key_env: str = "ANTHROPIC_API_KEY"
     max_output_tokens: int = 2000
@@ -55,6 +61,8 @@ class AgentConfig:
         for name in ("model", "api_key_env", "user_agent"):
             if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
                 fail(name)
+        if not isinstance(self.aws_region, str) or not AWS_REGION_PATTERN.match(self.aws_region):
+            fail("aws_region")
         for name in ("api_base_url", "inaturalist_api_url", "gbif_api_url"):
             value = getattr(self, name)
             if not isinstance(value, str) or urlparse(value).scheme != "https":
@@ -80,6 +88,10 @@ class AgentConfig:
                     or urlparse(item[1]).scheme != "https" or "{query}" not in item[1]):
                 fail("reference_sources")
         object.__setattr__(self, "reference_sources", sources)
+
+    @property
+    def bedrock_endpoint(self) -> str:
+        return f"https://bedrock-runtime.{self.aws_region}.amazonaws.com"
 
     @property
     def allowed_hosts(self) -> frozenset:

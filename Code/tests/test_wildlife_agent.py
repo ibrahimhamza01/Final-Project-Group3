@@ -20,12 +20,21 @@ sys.path.insert(0, str(CODE / "scripts"))
 import run_wildlife_agent as cli  # noqa: E402
 from wildquest.agents import (DEFAULT_CONFIG_PATH, AgentConfig, LLMError,  # noqa: E402
                               LLMResponse, ToolCall, WildlifeAgent, build_client)
-from wildquest.agents.client import AnthropicClient, OpenAICompatibleClient  # noqa: E402
+from wildquest.agents.client import (AnthropicClient, AwsCredentials,  # noqa: E402
+                                     BedrockClient, OpenAICompatibleClient, sigv4_headers)
 from wildquest.agents.prompts import ANSWER_TOOL, SYSTEM_PROMPT  # noqa: E402
 from wildquest.agents.tools import ToolError  # noqa: E402
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
-CONFIG = AgentConfig(max_iterations=5, max_tool_calls=4, max_retries=1, retry_backoff_s=0)
+CONFIG = AgentConfig(provider="anthropic", model="claude-sonnet-5-5", max_iterations=5,
+                     max_tool_calls=4, max_retries=1, retry_backoff_s=0)
+BEDROCK = AgentConfig(max_retries=1, retry_backoff_s=0)
+# AWS's documentation example keys. They are not real credentials.
+AWS_KEYS = AwsCredentials("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+                          "FQoGZXIvYXdzEXAMPLETOKEN")
+AWS_ENV = {"AWS_ACCESS_KEY_ID": AWS_KEYS.access_key_id,
+           "AWS_SECRET_ACCESS_KEY": AWS_KEYS.secret_access_key,
+           "AWS_SESSION_TOKEN": AWS_KEYS.session_token}
 ASSESS = {"task": "assess_observation", "species": "Northern Cardinal",
           "location": {"latitude": 38.9, "longitude": -77.04}, "observed_at": "2026-11-20"}
 QUEST = {"task": "generate_quest", "region": "Maryland", "season": "spring",
@@ -365,6 +374,67 @@ class TestClients(unittest.TestCase):
                                                      {"name": "heron"}),))
         self.assertEqual((reply.input_tokens, reply.output_tokens), (200, 30))
 
+    def test_bedrock_request_is_signed_and_uses_the_messages_format(self):
+        post, sent = self.poster([{
+            "content": [{"type": "tool_use", "id": "t3", "name": "resolve_species",
+                         "input": {"name": "fox"}}],
+            "stop_reason": "tool_use", "usage": {"input_tokens": 50, "output_tokens": 7}}])
+        moment = datetime(2026, 12, 8, 18, 30, 5, tzinfo=timezone.utc)
+        client = build_client(BEDROCK, AWS_ENV, post=post, now=lambda: moment)
+        self.assertIsInstance(client, BedrockClient)
+        reply = client.complete("SYSTEM", self.MESSAGES, self.TOOLS)
+        request = sent[0]
+        self.assertEqual(request["url"], "https://bedrock-runtime.us-east-1.amazonaws.com/model/"
+                                         "us.anthropic.claude-sonnet-4-5-20250929-v1%3A0/invoke")
+        payload = request["payload"]
+        self.assertNotIn("model", payload)
+        self.assertEqual((payload["anthropic_version"], payload["system"]),
+                         ("bedrock-2023-05-31", "SYSTEM"))
+        self.assertEqual(payload["messages"][2]["content"][0]["tool_use_id"], "t1")
+        headers = request["headers"]
+        self.assertEqual(headers["x-amz-date"], "20261208T183005Z")
+        self.assertEqual(headers["x-amz-security-token"], AWS_KEYS.session_token)
+        self.assertTrue(headers["authorization"].startswith(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261208/us-east-1/bedrock/aws4_request, "
+            "SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, Signature="))
+        self.assertNotIn(AWS_KEYS.secret_access_key, json.dumps(request))
+        self.assertEqual(reply.tool_calls, (ToolCall("t3", "resolve_species", {"name": "fox"}),))
+        self.assertEqual((reply.input_tokens, reply.output_tokens), (50, 7))
+
+    def test_bedrock_signature_matches_aws_signature_version_4(self):
+        # Expected value produced by AWS's own signer (botocore SigV4Auth) for the same input.
+        url = ("https://bedrock-runtime.us-east-1.amazonaws.com/model/"
+               "us.anthropic.claude-sonnet-4-5-20250929-v1%3A0/invoke")
+        body = json.dumps({"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10,
+                           "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8")
+        headers = sigv4_headers(url, body, AWS_KEYS, "us-east-1", "bedrock",
+                                datetime(2026, 12, 8, 18, 30, 5, tzinfo=timezone.utc))
+        self.assertTrue(headers["authorization"].endswith(
+            "Signature=3f6eb6425b7661366b7b5378d92aa3182564077bf483fc41bd51d152eb9a8ee9"))
+
+    def test_bedrock_retries_are_re_signed_and_expired_keys_get_a_hint(self):
+        ok = {"content": [{"type": "text", "text": "hi"}], "usage": {}}
+        post, sent = self.poster([self.failure(503), ok])
+        times = iter([datetime(2026, 12, 8, 18, 0, s, tzinfo=timezone.utc) for s in (1, 9)])
+        client = BedrockClient(BEDROCK, AWS_KEYS, post=post, sleep=lambda s: None,
+                               now=lambda: next(times))
+        self.assertEqual(client.complete("s", self.MESSAGES[:1], []).text, "hi")
+        self.assertEqual([r["headers"]["x-amz-date"] for r in sent],
+                         ["20261208T180001Z", "20261208T180009Z"])
+        post, sent = self.poster([self.failure(403)])
+        with self.assertRaises(LLMError) as ctx:
+            BedrockClient(BEDROCK, AWS_KEYS, post=post).complete("s", self.MESSAGES[:1], [])
+        self.assertIn("AWS keys", str(ctx.exception))
+        self.assertEqual(len(sent), 1)
+
+    def test_bedrock_needs_aws_keys_and_never_shows_the_secret(self):
+        for environ in ({}, {"AWS_ACCESS_KEY_ID": "AKIDEXAMPLE"}):
+            with self.subTest(environ=environ), self.assertRaises(LLMError) as ctx:
+                build_client(BEDROCK, environ)
+            self.assertIn("AWS_SECRET_ACCESS_KEY", str(ctx.exception))
+        self.assertNotIn(AWS_KEYS.secret_access_key, repr(AWS_KEYS))
+        self.assertNotIn(AWS_KEYS.session_token, repr(AWS_KEYS))
+
     def failure(self, status):
         error = LLMError(f"HTTP {status}")
         error.status = status
@@ -405,6 +475,13 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(AgentConfig().allowed_hosts,
                          {"api.inaturalist.org", "api.gbif.org"})
 
+    def test_default_model_is_claude_sonnet_4_5_on_bedrock(self):
+        config = AgentConfig()
+        self.assertEqual((config.provider, config.model, config.aws_region),
+                         ("bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0", "us-east-1"))
+        self.assertEqual(AgentConfig(aws_region="us-west-2").bedrock_endpoint,
+                         "https://bedrock-runtime.us-west-2.amazonaws.com")
+
     def test_model_and_provider_are_configuration(self):
         config = AgentConfig.from_dict({"provider": "openai_compatible", "model": "m",
                                         "api_base_url": "https://llm.example/v1"})
@@ -414,6 +491,7 @@ class TestConfig(unittest.TestCase):
         for bad in ({"provider": "telepathy"}, {"model": ""}, {"max_iterations": 0},
                     {"max_tool_calls": 500}, {"llm_timeout_s": -1}, {"temperature": 2},
                     {"api_base_url": "http://api.anthropic.com"},
+                    {"aws_region": "us-east-1.evil.example/"}, {"aws_region": ""},
                     {"inaturalist_api_url": "ftp://x"}, {"default_radius_km": 500},
                     {"reference_sources": [["Bad", "https://example.org/no-placeholder"]]}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
