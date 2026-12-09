@@ -125,5 +125,5 @@ This recommendation is a proposal only. `Code/configs/gamification.json` is unch
 
 ## Caveats
 
-- The threshold applies to **full-image** inference, which is how the classifier was validated. Once MegaDetector crops feed the classifier (#11), the confidence distribution will change, so this analysis must be rerun on crop-based predictions. 
+- The threshold applies to **full-image** inference, which is how the classifier was validated. Once MegaDetector crops feed the classifier (#11), the confidence distribution will change, so this analysis must be rerun on crop-based predictions.
 - Validation images come from the same sources as training. Real user photos may be harder, so the recommended threshold should be revisited with app data.

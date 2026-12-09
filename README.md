@@ -2,7 +2,7 @@
 
 # WildQuest
 
-**Wildlife identification & field journal**  
+**Wildlife identification & field journal**
 Washington, D.C. · Maryland · Northern Virginia
 
 <a href="#quick-start"><img src="https://img.shields.io/badge/TRY_THE_DEMO-256D4A?style=for-the-badge&logo=streamlit&logoColor=white" alt="Try the demo"></a>
