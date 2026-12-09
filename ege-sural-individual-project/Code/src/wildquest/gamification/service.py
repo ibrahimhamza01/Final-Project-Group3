@@ -263,4 +263,3 @@ class ObservationService:
             "rejected": counts[Status.REJECTED.value],
             "last_observed_at": to_utc_text(latest[0].observed_at) if latest else None,
         }
-
