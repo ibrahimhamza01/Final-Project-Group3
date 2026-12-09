@@ -68,10 +68,13 @@ class FormalV2Tests(unittest.TestCase):
 
     def test_unapproved_configs_and_wrong_confirmation_stop_before_image_or_checkpoint(self):
         for config in (self.config, self.adaptive):
+            unapproved = self.root / f"{config.mode}-unapproved.json"
+            unapproved.write_text(json.dumps(replace(config, final_model_selected=False).to_dict()))
             for split in ("test", "dmv_test"):
                 for args in ([], ["--confirm-held-out", split], ["--confirm-held-out", "val"]):
                     with self.subTest(mode=config.mode, split=split, args=args):
-                        parsed = CLI.parse_args(["--config", str(config_path(config.mode)), "--split", split, *args])
+                        path = unapproved if args == ["--confirm-held-out", split] else config_path(config.mode)
+                        parsed = CLI.parse_args(["--config", str(path), "--split", split, *args])
                         with patch.object(CLI, "sha256_file") as checkpoint_hash, patch.object(
                                 CLI, "read_verified_manifest") as manifest, patch.object(
                                 final_v2, "verified_image_bytes") as image:

@@ -1,6 +1,6 @@
 # Formal WildQuest evaluation
 
-Stage 5A extends the Issue #21 runner with two production modes for Issue #31. The legacy `classifier` and `pipeline` modes remain available for EfficientNet-B0 reproduction. The two V2 protocol candidates are unapproved. Both held-out populations remain reserved for team-authorized execution. [Issue #21](https://github.com/ibrahimhamza01/WildQuest/issues/21) · [Issue #31](https://github.com/ibrahimhamza01/WildQuest/issues/31)
+Stage 5A extends the Issue #21 runner with two production modes for Issue #31. The legacy `classifier` and `pipeline` modes remain available for EfficientNet-B0 reproduction. Stage 5B activated the two reviewed V2 protocols after explicit authorization and completed both modes on each held-out population. [Final results and artifact index](stage5b_final_report.md) [Issue #21](https://github.com/ibrahimhamza01/WildQuest/issues/21) · [Issue #31](https://github.com/ibrahimhamza01/WildQuest/issues/31)
 
 ## Production V2 modes
 
@@ -108,7 +108,7 @@ Both full validation runs used a clean checkout of `c9249c9e5ce46174d9fee8a130fe
 | [`final_evaluation_v2_standalone_v1.json`](../configs/final_evaluation_v2_standalone_v1.json) | `17c219dcd223cebc25906efbf8e3c3efd799752ddef22ac2a2938c7f6dcc8983` | `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-standalone/val` |
 | [`final_evaluation_v2_adaptive_v1.json`](../configs/final_evaluation_v2_adaptive_v1.json) | `ee0746726ac5d9d795e34081278ed8d0fcbc15bacd135d60a016b12d55cebf19` | `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-adaptive/val` |
 
-The candidates contain the exact observed protocol objects and retain `final_model_selected: false`. These hashes identify the unapproved files. Record the new hashes when team authorization changes that flag.
+The candidates at review time contained the exact observed protocol objects and used `final_model_selected: false`. The hashes above identify those historical candidate files. The authorized file hashes are recorded below.
 
 The snapshots share 41 reviewed source-file hashes. The source inventory SHA-256 is `7a648e20f1c8560922adc49ecd67a8d0d7bce6b9dd4e1c9373f9e7eb4736805e` and the shared runtime SHA-256 is `b44b4ec9b18740a1cc52635ce4723685d5022d409617e607a385b6f272135e82`. The adaptive snapshot additionally records the live detector settings and available ONNX Runtime providers.
 
@@ -129,14 +129,16 @@ The snapshots share 41 reviewed source-file hashes. The source inventory SHA-256
 
 Both modes matched the Stage 4 probability vectors and evidence exactly. See `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-parity.json`, `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-matched/comparison_summary.json`, and `outputs/final_evaluation/stage5a-freeze-c9249c9e-20261208T2119Z-audit.json` for the parity, comparison and reconciliation records.
 
-### Team freeze and four future execution commands
+### Authorized execution and reproduction
 
-1. Review the completed validation and exact candidate configuration hashes above. Preserve the reviewed source and the A10G runtime recorded in the snapshots.
-2. After explicit team authorization, set `final_model_selected` to `true` in each candidate and record the approval, reviewed source commit, and resulting config-file SHA-256 digests. Keep the `v2-standalone-formal-v1` and `v2-adaptive-formal-v1` run ID bases for the commands below.
+Stage 5B authorization was recorded at `2026-12-08T23:35:07+00:00`. The clean execution revision was `b354d8d4f07e11d003f8de5a5f6457013adf1862`. The only changes from the pushed candidates were the two `final_model_selected` flags. [Authorized hashes and run receipts](stage5b_final_report.md#authorization-and-reproducibility)
+
+1. Preserve the reviewed source, A10G runtime and exact authorized config-file hashes.
+2. The four authorized evaluations are complete. Any new evaluation requires separate authorization and new run IDs.
 3. Each future invocation requires its own explicit split confirmation. It must use the approved runtime, canonical output root and complete population, with scientific settings from the frozen config. Each selection is preflighted and each image is hashed again immediately before decoding those bytes. The code binds the manifest and mapping hashes to the selected model and verifies checkpoint provenance and the detector manifest, labels and ONNX graph through the production loaders.
 4. The runner appends the split to the configured V2 run ID and reserves the result directory exclusively. A retry uses a separately authorized new ID. Preserve failed and interrupted results. Confirm the integrity report, complete reconciled outcome counts, report hashes, and completed state before comparative reporting.
 
-The following four commands are for a separately authorized held-out run after the freeze. The directory layout is `outputs/final_evaluation/<mode-run-id>-<split>/<split>/`.
+These are the four invocations used for the formal runs. Their occupied run directories protect the existing results. The directory layout is `outputs/final_evaluation/<mode-run-id>-<split>/<split>/`.
 
 ```bash
 OMP_NUM_THREADS=2 /home/ubuntu/dl-venv/bin/python Code/scripts/evaluate_final_model.py --config Code/configs/final_evaluation_v2_standalone_v1.json --split test --confirm-held-out test

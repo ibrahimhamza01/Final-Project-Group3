@@ -35,7 +35,7 @@ The detector floor is an application rule selected using the archived Stage 4 li
 
 The chosen rule matched labels for 813/813 eligible validation photos. It covered 32.52% of all 2,500 photos and 40.27% of the 2,019 photos with localization, before the app’s retained-photo check. These results are an archived evidence replay. Read `adaptive.jsonl` from the Stage 4 run, join each `photo_id` to `validation_selection`, use `wildquest.evaluation.improvement.partition`, and apply the score, count, agreement and inference error checks above. The exact source JSONL digest is `a6e4a7773b2839d231c2936e158198c9e10f505ef12520a57d56bdde3e258e33`.
 
-The frozen validation population contains known supported species with image-level labels. It lacks bounding-box annotations and a representative negative population. The measured agreement gives a species-label proxy for qualifying single-box input. It cannot establish detector precision, true localization accuracy, open-set error rates, or production accuracy. The Wilson calculation is descriptive and treats photos as independent even when some share an observation. The hand-picked unsupported and empty examples are qualitative checks. Both held-out splits remain reserved for separately authorized formal evaluation.
+The frozen validation population contains known supported species with image-level labels. It lacks bounding-box annotations and a representative negative population. The measured agreement gives a species-label proxy for qualifying single-box input. It cannot establish detector precision, true localization accuracy, open-set error rates, or production accuracy. The Wilson calculation is descriptive and treats photos as independent even when some share an observation. The hand-picked unsupported and empty examples are qualitative checks. This audit uses development evidence. The separately authorized formal evaluation reports image-level recognition and inference acceptance, with reward eligibility defined by the policy above. [Formal V2 results](stage5b_final_report.md)
 
 ## Transactions, migration and corrections
 
@@ -45,9 +45,9 @@ Journal schema v4 adds `automatic_policy` to record the model decision separatel
 
 Model-accepted entries remain terminal in this release. Changing their effective species would leave an existing award tied to the former species. Later observations may also share that encounter ID, and first-discovery uniqueness and daily limits depend on the committed species and award times. Safe post-acceptance correction would need an auditable adjustment mechanism for the ledger, collection and affected encounter links within a single transaction. Human correction and rejection remain available for pending observations.
 
-## Issue #31 criteria to revise
+## Revised Issue #31 criteria
 
-| Section | Existing criterion | Proposed wording |
+| Section | Original criterion | Implemented requirement for PR #37 |
 |---|---|---|
 | §3, Adaptive Inference Integration | “Ensure all predictions remain pending verification until explicitly approved.” | Localized discoveries may be accepted automatically by the separate evidence-based reward rule. Remaining localized predictions stay pending until explicit review. Whole-image suggestions remain journal-ineligible. |
 | §5, Observation Verification and Gamification | “Prevent unverified or rejected observations from awarding XP.” “Award XP for eligible, verified wildlife discoveries.” | Award eligible XP after either recorded model acceptance or human approval. Pending and rejected records earn zero XP. Persist the decision source, the policy ID for model acceptance and the reviewer provenance for human decisions. |

@@ -92,7 +92,7 @@ python Code/scripts/predict_image_v2.py --config Code/configs/inference_v2.json 
 The selected configs default to CUDA. Use `--device cpu` with the CPU runtime
 and the same local artifacts. The previous C1 and original EfficientNet-B0
 policies are available through the `*_v2_efficientnet.json` configurations.
-Formal V2 evaluation is pending.
+The authorized V2 held-out evaluation is complete. [Final held-out results](docs/stage5b_final_report.md)
 [Artifact setup, rollback, and validation commands](docs/cv_pipeline_improvement.md#v2-runtime)
 
 ## Standalone Model Evaluation
@@ -109,14 +109,14 @@ See the [model evaluation guide](docs/model_evaluation.md) for the CSV contract,
 
 ## Final Held-Out Evaluation
 
-Evaluate the standalone classifier on validation or generate synthetic reports. Dataset-backed runs verify the manifest, mapping, checkpoint compatibility, and every selected image before inference. Reports include both conditional and all-attempt scores. The shipped configuration is unfrozen. Formal General and DMV evaluation requires an explicit split confirmation, a matching frozen protocol, and the complete canonical population.
+The final runner supports detector-free V2 identification, live adaptive V2 and the historical EfficientNet modes. Use `val` or synthetic fixtures for development. The authorized V2 configurations and their completed General and DMV archives are documented below. Formal invocations verify the canonical manifest, class mapping, model provenance and each selected image, require explicit split confirmation and refuse to overwrite a run.
 
 ```bash
 python Code/scripts/evaluate_final_model.py --synthetic-demo
 python -m unittest Code.tests.test_final_evaluation -v
 ```
 
-See the [final evaluation guide](docs/final_evaluation.md) for validation reproduction, lifecycle and comparison rules, and the formal evaluation checklist. The optional pipeline mode covers the legacy detector and crop classifier. WildQuest V2 requires a separate evaluation extension.
+See the [final evaluation guide](docs/final_evaluation.md) for commands, lifecycle and comparison rules, and the [final report](docs/stage5b_final_report.md) for aggregate evidence and archive paths. The legacy `classifier` and `pipeline` modes remain available for historical reproduction.
 
 ## Observations and XP
 

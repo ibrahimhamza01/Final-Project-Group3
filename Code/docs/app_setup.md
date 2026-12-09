@@ -9,6 +9,8 @@ WildQuest recognizes 25 supported wildlife species from the Washington, D.C., Ma
 
 Strong single-animal predictions with a matching retained photo can qualify for automatic XP. **Model accepted** identifies that decision in Discovery and History. Unsupported species and photographs without wildlife can receive confident model suggestions. Pending observations use the Review workflow. Confidence is displayed to two decimal places. Positive values below `0.01%` appear as `<0.01%`. [Eligibility and limitations](discovery_acceptance.md)
 
+The formal results cover image-label recognition and inference acceptance on the frozen General and DMV populations. The application uses the same selected inference policies. Automatic XP follows the separate Discovery eligibility rules documented above. [Formal results and deployment limitations](stage5b_final_report.md)
+
 ## Review a discovery
 
 1. In **Wildlife Discovery**, choose **Upload photograph** or **Live camera capture** and submit the photo. Keep a copy if you want to approve a localized observation later.
