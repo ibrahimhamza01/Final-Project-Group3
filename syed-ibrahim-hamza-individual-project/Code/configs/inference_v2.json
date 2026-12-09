@@ -1,0 +1,6 @@
+{
+  "mode": "adaptive",
+  "device": "cuda:0",
+  "selected_policy": "adaptive",
+  "detector_bundle": "outputs/detection/model-zoo-0.33.0.ciHmFu/MDV6-yolov10-e"
+}

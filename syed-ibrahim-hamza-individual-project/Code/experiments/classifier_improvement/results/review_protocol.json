@@ -1,0 +1,18 @@
+{
+  "evidence": "Development and comparison are reused frozen validation partitions.",
+  "development_policy": {
+    "temperature": "Minimize NLL over 0.50 to 2.50 in increments of 0.05 per evidence source. Fit padded crops with one accepted animal using photo labels as a proxy. Fuse raw probabilities before calibrating fused evidence.",
+    "margin_grid": [0, 0.05, 0.1, 0.15, 0.2, 0.25],
+    "matched_coverage": 0.7932,
+    "target_accepted_accuracy": 0.95,
+    "threshold": "Per margin, consider all observed eligible development confidences as a shared cutoff. At target coverage minimize distance before maximizing accepted accuracy. At target accuracy maximize coverage. Break ties with the smaller margin. V2 still reviews undersized crops.",
+    "selected_operating_point": "95% development target; use the matched-coverage point as a diagnostic."
+  },
+  "model_selection": {
+    "minimum_top1_gain_pp": 1.0,
+    "maximum_gpu_p95_ratio_to_incumbent": 2.0,
+    "maximum_gpu_process_memory_mib": 17271,
+    "maximum_classifier_torch_peak_mib": 2048,
+    "rules": "Require at least 1 point of development Top-1 improvement over the incumbent, no development Top-3 or macro-F1 deterioration, no runtime errors in development or the matched GPU benchmark, and the stated GPU ceilings. For adaptive also require matched-coverage accepted accuracy at least the incumbent's and unchanged localization coverage. Highest development Top-1 wins among eligible candidates. For candidates within one percentage point of the leader prefer lower GPU P95, then smaller artifacts. Freeze policy/model from development and check comparison against the incumbent."
+  }
+}

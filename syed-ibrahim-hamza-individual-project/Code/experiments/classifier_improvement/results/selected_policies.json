@@ -1,0 +1,81 @@
+{
+  "full_image": {
+    "candidate": "convnext_small_384_v1",
+    "checkpoint": "outputs/classifier_experiments/convnext_small_384_v1/best.pt",
+    "checkpoint_sha256": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+    "checkpoint_bytes": 198002959,
+    "provenance_sha256": "b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443",
+    "arch": "convnext_small",
+    "image_size": 384,
+    "resize_short_edge": 439,
+    "preprocessing": "exif_rgb_bicubic_short_edge_center_crop_imagenet_v1",
+    "dataset": {
+      "manifest_sha256": "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9",
+      "mapping_sha256": "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a",
+      "train_count": 18750,
+      "val_count": 1284,
+      "val_partition": "development"
+    },
+    "target_95_accuracy_policy": {
+      "temperature_by_source": {
+        "full_image": 0.85
+      },
+      "confidence_threshold": 0.7624612054683995,
+      "minimum_margin": 0
+    },
+    "matched_coverage_diagnostic_policy": {
+      "temperature_by_source": {
+        "full_image": 0.85
+      },
+      "confidence_threshold": 0.9604942471653967,
+      "minimum_margin": 0
+    }
+  },
+  "adaptive": {
+    "candidate": "convnext_small_384_v1",
+    "checkpoint": "outputs/classifier_experiments/convnext_small_384_v1/best.pt",
+    "checkpoint_sha256": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+    "checkpoint_bytes": 198002959,
+    "provenance_sha256": "b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443",
+    "arch": "convnext_small",
+    "image_size": 384,
+    "resize_short_edge": 439,
+    "preprocessing": "exif_rgb_bicubic_short_edge_center_crop_imagenet_v1",
+    "dataset": {
+      "manifest_sha256": "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9",
+      "mapping_sha256": "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a",
+      "train_count": 18750,
+      "val_count": 1284,
+      "val_partition": "development"
+    },
+    "target_95_accuracy_policy": {
+      "padding": 0.15,
+      "alpha": 0.5,
+      "temperature_by_source": {
+        "full_image": 0.85,
+        "crop": 1.0,
+        "fusion": 0.75
+      },
+      "confidence_threshold": 0.6085495976827207,
+      "minimum_margin": 0,
+      "minimum_crop_side": 16
+    },
+    "matched_coverage_diagnostic_policy": {
+      "padding": 0.15,
+      "alpha": 0.5,
+      "temperature_by_source": {
+        "full_image": 0.85,
+        "crop": 1.0,
+        "fusion": 0.75
+      },
+      "confidence_threshold": 0.9581167520016993,
+      "minimum_margin": 0,
+      "minimum_crop_side": 16
+    },
+    "detector": {
+      "model": "MDV6-yolov10-e",
+      "threshold": 0.2,
+      "onnx_sha256": "9a9f22b85046496fb3b8cdb9b8ad27a4485bf6daf1f43de7fb10f9b44e702c13"
+    }
+  }
+}

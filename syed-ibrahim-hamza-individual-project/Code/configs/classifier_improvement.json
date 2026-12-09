@@ -1,0 +1,14 @@
+{
+  "seed": 42,
+  "batch_size": 32,
+  "num_workers": 3,
+  "epochs": 8,
+  "early_stopping_patience": 3,
+  "unfreeze_last_n": 4,
+  "head_lr": 0.0001,
+  "backbone_lr": 0.00003,
+  "weight_decay": 0.0001,
+  "crop_fraction": 0.5,
+  "preprocessing": "imagenet_center_crop",
+  "initial_checkpoint": "outputs/baselines/efficientnet_b0_v1/best.pt"
+}
