@@ -1,0 +1,6 @@
+run_id,arch,image_size,training_recipe,dev_top1,cmp_top1,all_top1,all_top3,all_macro_f1,fitted_temp,cal_ece,acc_at_065,cov_at_065,amphibian_top1,bird_top1,mammal_top1,reptile_top1,median_ms,p95_ms,params,checkpoint_mb
+baseline_c1,efficientnet_b0,224,legacy_partial_finetune,83.41,,82.64,93.20,0.8270,1.50,0.0157,,,,,,"22.73","29.95",,
+baseline_v2_adaptive,efficientnet_b0+mdv6,224,legacy_v1_adaptive_fusion,,,84.28,93.64,0.8435,,,94.50,79.32,76.50,85.82,82.13,88.25,347.46,494.11,,
+efficientnet_b0_224_recipe,efficientnet_b0,224,full_finetune_mixup_randaug,85.67,85.94,85.80,95.36,0.8584,0.70,0.0175,94.06,84.88,83.50,86.45,83.12,90.50,21.27,27.62,4039573,15.68
+convnext_small_224_v1,convnext_small,224,full_finetune_mixup_randaug,88.79,89.47,89.12,96.08,0.8917,0.80,0.0293,94.08,90.60,85.50,89.27,87.12,94.50,22.23,29.19,49473913,188.83
+convnext_small_384_v1,convnext_small,384,full_finetune_mixup_randaug,92.99,93.01,93.00,97.04,0.9299,0.85,0.0214,94.70,97.44,90.00,94.27,89.88,97.25,25.00,31.47,49473913,188.83

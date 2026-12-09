@@ -1,0 +1,217 @@
+{
+  "run_id": "v2-adaptive-formal-v1",
+  "final_model_selected": true,
+  "checkpoint": "outputs/classifier_experiments/convnext_small_384_v1/best.pt",
+  "checkpoint_sha256": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+  "mode": "v2_adaptive",
+  "frozen_protocol": {
+    "version": 3,
+    "mode": "v2_adaptive",
+    "architecture": "ConvNeXt-Small 384",
+    "checkpoint_sha256": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+    "manifest_sha256": "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9",
+    "class_mapping_sha256": "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a",
+    "classifier": {
+      "candidate": "convnext_small_384_v1",
+      "checkpoint_sha256": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+      "arch": "convnext_small",
+      "image_size": 384,
+      "resize_short_edge": 439,
+      "preprocessing": "exif_rgb_bicubic_short_edge_center_crop_imagenet_v1",
+      "dataset": {
+        "manifest_sha256": "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9",
+        "mapping_sha256": "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a",
+        "train_count": 18750,
+        "val_count": 1284,
+        "val_partition": "development"
+      },
+      "checkpoint_bytes": 198002959,
+      "provenance_sha256": "b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443"
+    },
+    "production_config_sha256": "6a68a7f0e790ce8a57f7d71baa52728e2f30f491a5c301eede443b7f607b68cd",
+    "selected_policies_sha256": "30051bbf60114409bf7becfb45225aa533e36abb2084b943dce7585e91836d31",
+    "preprocessing": {
+      "recipe": "exif_rgb_bicubic_short_edge_center_crop_imagenet_v1",
+      "input": "EXIF-oriented RGB",
+      "resize_shorter_edge": 439,
+      "interpolation": "bicubic",
+      "crop": [
+        384,
+        384
+      ],
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ]
+    },
+    "confidence_policy": {
+      "padding": 0.15,
+      "alpha": 0.5,
+      "min_full_margin": null,
+      "confidence_threshold": 0.6085495976827207,
+      "confidence_by_source": {},
+      "temperature_by_source": {
+        "full_image": 0.85,
+        "crop": 1.0,
+        "fusion": 0.75
+      },
+      "minimum_margin": 0,
+      "review_disagreement": false,
+      "minimum_crop_side": 16
+    },
+    "primary_detection_policy": "Exactly one accepted detection and localized evidence: select it. Otherwise select whole-image evidence.",
+    "detector": {
+      "kind": "megadetector",
+      "bundle": "outputs/detection/model-zoo-0.33.0.ciHmFu/MDV6-yolov10-e",
+      "threshold": 0.2,
+      "onnx_sha256": "9a9f22b85046496fb3b8cdb9b8ad27a4485bf6daf1f43de7fb10f9b44e702c13",
+      "manifest_sha256": "56ecf2dc6f43442d8710ea4d3d4b239b3032373fe6b85298a5befede3bb207fe",
+      "labels_sha256": "71bd370ed7edc514c5acfc2fc352363b17585fe6ea7934a32f8933776ba94171",
+      "device": "cuda:0",
+      "category": "animal",
+      "model_id": "MDV6-yolov10-e",
+      "model_version": "v6",
+      "license": "AGPL-3.0",
+      "precision": "float32 ONNX input/output, backend kernels selected by SPARROW-Engine",
+      "onnx_input_shape": [
+        1,
+        3,
+        1280,
+        1280
+      ],
+      "onnx_output_shape": [
+        1,
+        300,
+        6
+      ]
+    },
+    "runtime": {
+      "python": "3.13.14",
+      "processor": "x86_64",
+      "packages": {
+        "torch": "2.13.0+cu130",
+        "torchvision": "0.28.0+cu130",
+        "Pillow": "12.2.0",
+        "numpy": "2.4.4",
+        "matplotlib": "3.11.1",
+        "pandas": "3.0.5",
+        "sparrow-engine": null,
+        "onnxruntime": null,
+        "onnxruntime-gpu": "1.25.1",
+        "opencv-python": "5.0.0.93",
+        "opencv-python-headless": null,
+        "tensorrt": null,
+        "sparrow-engine-gpu": "0.1.32",
+        "safetensors": "0.8.0",
+        "scipy": "1.18.0"
+      },
+      "device": "cuda:0",
+      "gpu": "NVIDIA A10G",
+      "cuda": "13.0",
+      "cpu_model": "AMD EPYC 7R32",
+      "batch_size": 1,
+      "num_workers": 0,
+      "seed": 42,
+      "numeric_precision": "PyTorch float32 without autocast",
+      "float32_matmul_precision": "highest",
+      "threads": 2,
+      "interop_threads": 4,
+      "deterministic": false,
+      "cudnn_benchmark": false,
+      "cudnn_deterministic": false,
+      "cudnn_allow_tf32": true,
+      "cuda_matmul_allow_tf32": false,
+      "environment_variables": {
+        "OMP_NUM_THREADS": "2",
+        "MKL_NUM_THREADS": null,
+        "CUBLAS_WORKSPACE_CONFIG": null,
+        "NVIDIA_TF32_OVERRIDE": null,
+        "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": null,
+        "CUDA_VISIBLE_DEVICES": null,
+        "OMP_DYNAMIC": null,
+        "MKL_DYNAMIC": null
+      },
+      "cudnn_version": 92400,
+      "latency": "single request, decode through synchronized inference; first request included",
+      "gpu_compute_capability": [
+        8,
+        6
+      ],
+      "gpu_memory_bytes": 23686938624,
+      "gpu_driver_versions": [
+        "595.99.02"
+      ],
+      "onnxruntime_providers": [
+        "TensorrtExecutionProvider",
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ]
+    },
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 42,
+      "unit": "observation_uuid",
+      "method": "image-weighted cluster percentile",
+      "level": 0.95
+    },
+    "metrics": {
+      "calibration_bins": 15,
+      "nll_floor": 1e-12,
+      "high_confidence_cutoff": 0.9
+    },
+    "source_sha256": {
+      "Code/scripts/compare_final_evaluations.py": "33c12dc07b63a345aa99f98f862f9f54b26c408ea8c7d77a44a22b9a336896a7",
+      "Code/scripts/evaluate_final_model.py": "e52cf5f200d70a02881d002e95032b7f8972c5470e6f5f0c45eb575c85654fc3",
+      "Code/src/wildquest/classifier/__init__.py": "e1d3fbdf35d54f4f1e1788fddb79b3da787ad8809f1eeff42cfb8e93e1fff806",
+      "Code/src/wildquest/classifier/backbones.py": "a21d50918de296992446165e405746284189def0716a93e6db79ee16a97879bb",
+      "Code/src/wildquest/classifier/dataset.py": "c14b0f1d01eb555e6e0bcc2b71fb16e54e978510602ff94b178da7782f025db0",
+      "Code/src/wildquest/classifier/mixed_dataset.py": "bb1676463ac08c69254ef21dc4eaeef940f2f55bc39818cf3a9f21f30170bc26",
+      "Code/src/wildquest/classifier/model.py": "3385c245ac43ba91947a5f6d89ac6cf047049209b3e6bfa61996b48a35531211",
+      "Code/src/wildquest/classifier/preprocessing.py": "892d83c106f03894952f1dd48e60fe74417868bef8213251d8942c3a8672e31e",
+      "Code/src/wildquest/detection/__init__.py": "34538f60e3b66b9c43cf8f51924d11b2241a26f0d961f6fb7f128d7415d357a7",
+      "Code/src/wildquest/detection/crops.py": "978f3986c7f56492862ca73d45b23c5ed23aa158c729a5ff549f3c8378a91f27",
+      "Code/src/wildquest/detection/grounding_dino.py": "21739e9432c2e8501e6428a94dbacf1335f94109b84d3d6eda30ea8d93f09562",
+      "Code/src/wildquest/detection/megadetector.py": "ec7eef119df39b0075b838df23cf11594a4e41b4d05cdf10e9ec5a4ea9d8bafe",
+      "Code/src/wildquest/evaluation/__init__.py": "60464fb6fe5b3db4480481f06525a80232ac72f76f7b4d89206c2dc8bd57e774",
+      "Code/src/wildquest/evaluation/cv_validation_figures.py": "bfbf9748e06e6223e4b109035b1b708358b49cf67088b8cd4f594559e2c52b0c",
+      "Code/src/wildquest/evaluation/cv_validation_reports.py": "c130f587e592cc5f2dd83d0afe4315f79b82085e247266c11146ace87c181c13",
+      "Code/src/wildquest/evaluation/final_plots.py": "4c6e6a6fe2ab854166b367ad7b4eea7dcbd51e9fdeb30adb0c75311499f11439",
+      "Code/src/wildquest/evaluation/final_reporting.py": "75c97f855477ec72e70261fa3f3e60c25637b620ac5e92d4e6df4a8e5f32f50b",
+      "Code/src/wildquest/evaluation/final_runner.py": "3340a19b58bb808eba780313978067180b65a52b06eb888f0068c33a83fe507b",
+      "Code/src/wildquest/evaluation/final_v2.py": "b8ce58904adb23defbb2a4ca01c0a916a0e34ada67d52d89cb0dfbc315d71ff3",
+      "Code/src/wildquest/evaluation/final_v2_fixtures.py": "8208fd5837989def663601bd9ef5cfde8d79022b936d0303267d2e873af87c5f",
+      "Code/src/wildquest/evaluation/final_v2_reporting.py": "d8f35952f8f39aaa18edb3ea449a07c1f6afe0b0f20362451a7f33cc887494bd",
+      "Code/src/wildquest/evaluation/improvement.py": "ded7248c680647ddf3daf9ed5f654a9125957552772fcca8778f4eb06fa41ff2",
+      "Code/src/wildquest/evaluation/live_v2.py": "2b69f255c53db7f973a56051dcabd5513bed6b38de8bf0193ad2b14e594ae93c",
+      "Code/src/wildquest/evaluation/metrics.py": "6ba2a9fd9c1478f59f46cedfa800122743c48ef9aa2f4dc9e95c041f1827ace5",
+      "Code/src/wildquest/evaluation/pipeline_validation.py": "b4e192c4a0db40c4c469716cfd9d77e664f43e234870b6252c41311d333d87e3",
+      "Code/src/wildquest/evaluation/predictions.py": "53a3252d7bf707d1c2cbd2587b46103420ccfbe1d339fcc4908325e852c3fb9f",
+      "Code/src/wildquest/evaluation/reporting.py": "b9d761f16f0576e0e09b14df6d38665d3a9c02b1de64838bcb3b908c7d451dd6",
+      "Code/src/wildquest/gamification/__init__.py": "4fda8aaed7bf27ebd40d1341ed280912c2ec7e32e48194fef49eb36aeba1ce6f",
+      "Code/src/wildquest/gamification/config.py": "a9bba51c262e04791c23f2bee541d232e27a78b4831ee2b8e8f1c00390b81e4b",
+      "Code/src/wildquest/gamification/rules.py": "9dd78c277992e8edd2fbef30880760ff56afabb598055ca0c932eea9cafc88e6",
+      "Code/src/wildquest/gamification/service.py": "6c0416ed3277e08079228646f7261b13a800e00c75ad45855a0cb3cc0203f5f7",
+      "Code/src/wildquest/inference/__init__.py": "f8c0aa2e7e5d6d029876471a1669c8d86a897c3ff710af8618c8edf1bfab59b2",
+      "Code/src/wildquest/inference/adaptive.py": "9bfa3cbdb8832c83d4e08d0d8de582a5dc9dd6c01c3b0256d5d9d530691cf5f2",
+      "Code/src/wildquest/inference/checkpoint_classifier.py": "96bd51a86444fb5beaa013c28e53ce9606bf452bccab2ec042db96d66fe5263e",
+      "Code/src/wildquest/inference/classifier.py": "e9921b0aa13ec200d98479d0976079c8cf89857c0973a1ad7e5acd981e836d70",
+      "Code/src/wildquest/inference/model_artifacts.py": "234eaeb13bc5ece62a738bde367a67d7804a124ad3c91405e3f88af144b885ad",
+      "Code/src/wildquest/inference/pipeline.py": "fd5c4fe8b7d80ce0960cbc6c7be3af45474ff4294c766687b4a051f65b27eda9",
+      "Code/src/wildquest/inference/v2.py": "2c23dc6f3427f7818479c1fa4a95d4598040f4f8bc3c6d64747048382513ab3b",
+      "Code/src/wildquest/observations/__init__.py": "1ca88c027ddcfca299ee4f6c943005fdae24b8d9c3e4a73c045ccb6373261df5",
+      "Code/src/wildquest/observations/models.py": "7b228333371af89d3891602e4783d7cb5803dad974687898a8a9f281710aeb4d",
+      "Code/src/wildquest/observations/store.py": "fae07264125d0a7f4a934631cff2cef8bec231d9c2fecf09315cb6434397951c"
+    }
+  },
+  "device": "cuda:0",
+  "batch_size": 1,
+  "num_workers": 0,
+  "bootstrap_resamples": 2000,
+  "seed": 42
+}

@@ -1,0 +1,2301 @@
+{
+  "schema_version": 1,
+  "authorization": {
+    "authorization": "Explicit user authorization for all four Stage 5B held-out evaluations under the prepared protocols",
+    "issue": "https://github.com/ibrahimhamza01/WildQuest/issues/31",
+    "pull_request": "https://github.com/ibrahimhamza01/WildQuest/pull/37",
+    "recorded_utc": "2026-12-08T23:35:07+00:00",
+    "reviewed_source_commit": "c9249c9e5ce46174d9fee8a130fed8aade45eeba",
+    "pushed_candidate_commit": "345c2909e9d325996667c5651ada9e6f289ce2e9",
+    "evaluated_git_revision": "b354d8d4f07e11d003f8de5a5f6457013adf1862",
+    "authorized_populations": {
+      "test": 2500,
+      "dmv_test": 1250
+    },
+    "config_file_sha256": {
+      "Code/configs/final_evaluation_v2_standalone_v1.json": "387f13ef48197d23c0c5075e6302657ee290205f58175a6aad9b323e318bf966",
+      "Code/configs/final_evaluation_v2_adaptive_v1.json": "4cf5257b1f602926ff97ae46d6f14a6528ed3c95889074713459ffe5c64d9579"
+    }
+  },
+  "reviewed_source_inventory_sha256": "7a648e20f1c8560922adc49ecd67a8d0d7bce6b9dd4e1c9373f9e7eb4736805e",
+  "shared_runtime_sha256": "b44b4ec9b18740a1cc52635ce4723685d5022d409617e607a385b6f272135e82",
+  "runtime": {
+    "python": "3.13.14",
+    "processor": "x86_64",
+    "packages": {
+      "torch": "2.13.0+cu130",
+      "torchvision": "0.28.0+cu130",
+      "Pillow": "12.2.0",
+      "numpy": "2.4.4",
+      "matplotlib": "3.11.1",
+      "pandas": "3.0.5",
+      "sparrow-engine": null,
+      "onnxruntime": null,
+      "onnxruntime-gpu": "1.25.1",
+      "opencv-python": "5.0.0.93",
+      "opencv-python-headless": null,
+      "tensorrt": null,
+      "sparrow-engine-gpu": "0.1.32",
+      "safetensors": "0.8.0",
+      "scipy": "1.18.0"
+    },
+    "device": "cuda:0",
+    "gpu": "NVIDIA A10G",
+    "cuda": "13.0",
+    "cpu_model": "AMD EPYC 7R32",
+    "batch_size": 1,
+    "num_workers": 0,
+    "seed": 42,
+    "numeric_precision": "PyTorch float32 without autocast",
+    "float32_matmul_precision": "highest",
+    "threads": 2,
+    "interop_threads": 4,
+    "deterministic": false,
+    "cudnn_benchmark": false,
+    "cudnn_deterministic": false,
+    "cudnn_allow_tf32": true,
+    "cuda_matmul_allow_tf32": false,
+    "environment_variables": {
+      "OMP_NUM_THREADS": "2",
+      "MKL_NUM_THREADS": null,
+      "CUBLAS_WORKSPACE_CONFIG": null,
+      "NVIDIA_TF32_OVERRIDE": null,
+      "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": null,
+      "CUDA_VISIBLE_DEVICES": null,
+      "OMP_DYNAMIC": null,
+      "MKL_DYNAMIC": null
+    },
+    "cudnn_version": 92400,
+    "latency": "single request, decode through synchronized inference; first request included",
+    "gpu_compute_capability": [
+      8,
+      6
+    ],
+    "gpu_memory_bytes": 23686938624,
+    "gpu_driver_versions": [
+      "595.99.02"
+    ]
+  },
+  "validation": [
+    {
+      "mode": "v2_standalone",
+      "validation_images": 2500,
+      "reference_sha256": "4303730e532c0035455b4d0585e76f3bcad7143d891fa8cd4f4d7ff0039fd54e",
+      "metrics": {
+        "all_attempt_top1_recognition_accuracy": 0.93,
+        "all_attempt_top3_recognition_accuracy": 0.9704,
+        "all_attempt_macro_f1": 0.9298791155101206
+      },
+      "approved_rounded_metrics": {
+        "all_attempt_top1_recognition_accuracy": 0.93,
+        "all_attempt_top3_recognition_accuracy": 0.9704,
+        "all_attempt_macro_f1": 0.9299
+      },
+      "metric_rounding_match": true,
+      "compared_probability_vectors_including_selected_copies": 5000,
+      "largest_absolute_probability_delta": 0.0,
+      "evidence_mismatches": {}
+    },
+    {
+      "mode": "v2_adaptive",
+      "validation_images": 2500,
+      "reference_sha256": "a6e4a7773b2839d231c2936e158198c9e10f505ef12520a57d56bdde3e258e33",
+      "metrics": {
+        "all_attempt_top1_recognition_accuracy": 0.9288,
+        "all_attempt_top3_recognition_accuracy": 0.9724,
+        "all_attempt_macro_f1": 0.9288399942980163,
+        "accepted_accuracy": 0.9530577088716624,
+        "acceptance_coverage": 0.9288,
+        "localization_coverage": 0.8076
+      },
+      "approved_rounded_metrics": {
+        "all_attempt_top1_recognition_accuracy": 0.9288,
+        "all_attempt_top3_recognition_accuracy": 0.9724,
+        "all_attempt_macro_f1": 0.9288,
+        "accepted_accuracy": 0.9531,
+        "acceptance_coverage": 0.9288,
+        "localization_coverage": 0.8076
+      },
+      "metric_rounding_match": true,
+      "compared_probability_vectors_including_selected_copies": 7972,
+      "largest_absolute_probability_delta": 0.0,
+      "evidence_mismatches": {}
+    }
+  ],
+  "runs": {
+    "test_standalone": {
+      "mode": "standalone",
+      "split": "test",
+      "split_label": "General",
+      "run_directory": "outputs/final_evaluation/v2-standalone-formal-v1-test/test",
+      "effective_config_sha256": "ff9a8f9d584c02f0f75c8232441bee9ddd7c653cffe70ec22f1df18c4aba7dd2",
+      "config_file_sha256": "387f13ef48197d23c0c5075e6302657ee290205f58175a6aad9b323e318bf966",
+      "protocol_sha256": "b5df344b7381326ed1eb89939631d8c321a8e8f13477fbb78b5a2990c8ad7bb7",
+      "input_artifact_sha256": {
+        "checkpoint": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+        "classifier_provenance": "b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443",
+        "dataset_manifest": "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9",
+        "class_mapping": "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a",
+        "selected_policies": "30051bbf60114409bf7becfb45225aa533e36abb2084b943dce7585e91836d31",
+        "production_config": "7ae9fb939486abfd95c56b7f637b8d5a5a30a4439d30762990387ea2b63af057"
+      },
+      "verified_image_count": 2500,
+      "verified_output_artifact_count": 33,
+      "output_hash_inventory_sha256": "774bc39b9c923ffadbdb60f1d0675f7dd8a13fe6d2c86efa459693bb8238c9b1",
+      "metadata_sha256": "461d544a63a1f22fddf065a0ac6c92515d398511ec27cf6e02713a94edf99a50",
+      "summary_sha256": "a34a46516a5525c0b1481760ff382ab76470e48f4cbea5fb886bffb9af088b6e",
+      "status_sha256": "2e8d571c3571005d07d4cfc921bfb9e6a7126822eb6357a0731a37fd94669a5d",
+      "counts": {
+        "attempted": 2500,
+        "evaluated": 2500,
+        "failed": 0,
+        "no_detection": 0,
+        "error_samples": 0,
+        "failed_by_stage": {},
+        "failed_by_class": {},
+        "failed_by_class_and_stage": {},
+        "selected": 2500
+      },
+      "metrics": {
+        "top1_accuracy": 0.9252,
+        "macro_precision": 0.9267988227723256,
+        "macro_recall": 0.9251999999999999,
+        "macro_f1": 0.9252473163839607,
+        "correct": 2313,
+        "total": 2500,
+        "top3_accuracy": 0.9704,
+        "weighted_f1": 0.9252473163839607,
+        "cross_entropy": 0.3565383565700887,
+        "cross_entropy_source": "probabilities (clamped at 1e-12)",
+        "accuracy_over_attempted": 0.9252,
+        "conditional_top1_accuracy": 0.9252,
+        "conditional_top3_accuracy": 0.9704,
+        "conditional_macro_f1": 0.9252473163839607,
+        "all_attempt_top1_recognition_accuracy": 0.9252,
+        "all_attempt_top3_recognition_accuracy": 0.9704,
+        "all_attempt_macro_f1": 0.9252473163839607,
+        "available_predictions": 2500,
+        "accepted_predictions": 2389,
+        "abstained_predictions": 111,
+        "unavailable_predictions": 0,
+        "abstention_aware_top1": 0.9068,
+        "abstention_aware_top3": 0.9388,
+        "acceptance_coverage": 0.9556,
+        "accepted_accuracy": 0.9489326077856843,
+        "accepted_top3_accuracy": 0.9824194223524487,
+        "localization_coverage": null,
+        "detection_coverage": null,
+        "runtime_failure_images": 0,
+        "partial_failure_images": 0,
+        "runtime_failure_rate": 0.0,
+        "partial_failure_rate": 0.0,
+        "unavailable_rate": 0.0,
+        "expected_calibration_error": 0.024049297502470923,
+        "negative_log_likelihood": 0.3565383565700887,
+        "abstention_aware_macro_f1": 0.9267392742255712,
+        "abstention_aware_weighted_f1": 0.9267392742255711,
+        "all_attempt_weighted_f1": 0.9252473163839607
+      },
+      "confidence": {
+        "all": {
+          "count": 2500,
+          "mean": 0.9430792782061826,
+          "median": 0.9668342100922332
+        },
+        "correct": {
+          "count": 2313,
+          "mean": 0.955941536511287,
+          "median": 0.9670974520452373
+        },
+        "incorrect": {
+          "count": 187,
+          "mean": 0.7839862115767373,
+          "median": 0.8807256772232108
+        }
+      },
+      "latency_ms": {
+        "images": 2500,
+        "mean_ms": 26.5523066192065,
+        "median_ms": 26.067370499731624,
+        "p90_ms": 30.482807000225876,
+        "p95_ms": 32.42687500096508,
+        "max_ms": 434.67494400101714,
+        "population": "all attempted images",
+        "source": "Decode through synchronized inference, including first request",
+        "first_request_ms": 434.67494400101714
+      },
+      "runtime_audit": {
+        "error_stages": [],
+        "response_statuses": {
+          "ok": 2389,
+          "abstained": 111
+        },
+        "selected_sources": {
+          "full_image": 2500
+        },
+        "selected_review_reasons": {
+          "low_confidence": 111
+        },
+        "detector_calls": 0,
+        "classifier_calls": 2500,
+        "observation_clusters": 2500,
+        "repeated_observation_clusters": 0,
+        "missing_observation_ids": 0
+      },
+      "wildlife_groups": [
+        {
+          "group": "Amphibian",
+          "images": 200,
+          "species": 2,
+          "raw_top1": 0.91,
+          "raw_top3": 0.975,
+          "raw_macro_f1": 0.9216697454844007,
+          "abstention_aware_macro_f1": 0.908465695103979,
+          "available_predictions": 200,
+          "accepted_predictions": 187,
+          "abstained_predictions": 13,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.87,
+          "abstention_aware_top3": 0.915,
+          "acceptance_coverage": 0.935,
+          "accepted_accuracy": 0.93048128342246,
+          "accepted_top3_accuracy": 0.9786096256684492,
+          "localization_coverage": null,
+          "detection_coverage": null,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Bird",
+          "images": 1100,
+          "species": 11,
+          "raw_top1": 0.9381818181818182,
+          "raw_top3": 0.9763636363636363,
+          "raw_macro_f1": 0.9355320622652485,
+          "abstention_aware_macro_f1": 0.9393514431858629,
+          "available_predictions": 1100,
+          "accepted_predictions": 1066,
+          "abstained_predictions": 34,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.9263636363636364,
+          "abstention_aware_top3": 0.9536363636363636,
+          "acceptance_coverage": 0.9690909090909091,
+          "accepted_accuracy": 0.9559099437148217,
+          "accepted_top3_accuracy": 0.9840525328330206,
+          "localization_coverage": null,
+          "detection_coverage": null,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Mammal",
+          "images": 800,
+          "species": 8,
+          "raw_top1": 0.8925,
+          "raw_top3": 0.95,
+          "raw_macro_f1": 0.8958292727152894,
+          "abstention_aware_macro_f1": 0.8985896124675269,
+          "available_predictions": 800,
+          "accepted_predictions": 746,
+          "abstained_predictions": 54,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.86875,
+          "abstention_aware_top3": 0.90875,
+          "acceptance_coverage": 0.9325,
+          "accepted_accuracy": 0.9316353887399463,
+          "accepted_top3_accuracy": 0.9745308310991957,
+          "localization_coverage": null,
+          "detection_coverage": null,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Reptile",
+          "images": 400,
+          "species": 4,
+          "raw_top1": 0.9625,
+          "raw_top3": 0.9925,
+          "raw_macro_f1": 0.9575891379975422,
+          "abstention_aware_macro_f1": 0.957491922661654,
+          "available_predictions": 400,
+          "accepted_predictions": 390,
+          "abstained_predictions": 10,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.9475,
+          "abstention_aware_top3": 0.97,
+          "acceptance_coverage": 0.975,
+          "accepted_accuracy": 0.9717948717948718,
+          "accepted_top3_accuracy": 0.9948717948717949,
+          "localization_coverage": null,
+          "detection_coverage": null,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        }
+      ],
+      "observation_bootstrap_95ci": {
+        "resamples": 2000,
+        "seed": 42,
+        "level": 0.95,
+        "unit": "observation",
+        "denominator": "all_attempted_images",
+        "paired": false,
+        "clusters_first": 2500,
+        "clusters_second": null,
+        "top1_accuracy": [
+          0.9152,
+          0.9356
+        ],
+        "macro_f1": [
+          0.9148272689956383,
+          0.9351352129908969
+        ]
+      },
+      "high_confidence_errors": 83,
+      "top_confusions": [
+        {
+          "true_class_id": 11,
+          "true_species": "Lithobates clamitans",
+          "pred_class_id": 10,
+          "predicted_species": "Lithobates catesbeianus",
+          "count": 7,
+          "share_of_true_class": 0.07
+        },
+        {
+          "true_class_id": 0,
+          "true_species": "Anas platyrhynchos",
+          "pred_class_id": 2,
+          "predicted_species": "Branta canadensis",
+          "count": 5,
+          "share_of_true_class": 0.05
+        },
+        {
+          "true_class_id": 9,
+          "true_species": "Didelphis virginiana",
+          "pred_class_id": 17,
+          "predicted_species": "Procyon lotor",
+          "count": 5,
+          "share_of_true_class": 0.05
+        },
+        {
+          "true_class_id": 17,
+          "true_species": "Procyon lotor",
+          "pred_class_id": 9,
+          "predicted_species": "Didelphis virginiana",
+          "count": 5,
+          "share_of_true_class": 0.05
+        },
+        {
+          "true_class_id": 17,
+          "true_species": "Procyon lotor",
+          "pred_class_id": 12,
+          "predicted_species": "Marmota monax",
+          "count": 5,
+          "share_of_true_class": 0.05
+        }
+      ]
+    },
+    "test_adaptive": {
+      "mode": "adaptive",
+      "split": "test",
+      "split_label": "General",
+      "run_directory": "outputs/final_evaluation/v2-adaptive-formal-v1-test/test",
+      "effective_config_sha256": "340e02712c0ae8be1877fffae57cd4e51bd9b951372a011610fe00c3e8fdeedd",
+      "config_file_sha256": "4cf5257b1f602926ff97ae46d6f14a6528ed3c95889074713459ffe5c64d9579",
+      "protocol_sha256": "d35fe7c9aa145a2e13a2249a6b5c98faf94c132f5db2692c56479241cb2d963c",
+      "input_artifact_sha256": {
+        "checkpoint": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+        "classifier_provenance": "b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443",
+        "dataset_manifest": "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9",
+        "class_mapping": "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a",
+        "selected_policies": "30051bbf60114409bf7becfb45225aa533e36abb2084b943dce7585e91836d31",
+        "production_config": "6a68a7f0e790ce8a57f7d71baa52728e2f30f491a5c301eede443b7f607b68cd",
+        "detector_onnx_sha256": "9a9f22b85046496fb3b8cdb9b8ad27a4485bf6daf1f43de7fb10f9b44e702c13",
+        "detector_manifest_sha256": "56ecf2dc6f43442d8710ea4d3d4b239b3032373fe6b85298a5befede3bb207fe",
+        "detector_labels_sha256": "71bd370ed7edc514c5acfc2fc352363b17585fe6ea7934a32f8933776ba94171"
+      },
+      "verified_image_count": 2500,
+      "verified_output_artifact_count": 33,
+      "output_hash_inventory_sha256": "422df00b3298102fde1bb1785329e1addebf363086abea16071a9c73d208369d",
+      "metadata_sha256": "b013f8e33962412ca37dfbe5a048db5efe412068d13149fa3fce70def9f1a0fc",
+      "summary_sha256": "909ece863439b2a332609f74dc93c081cdbba1e8ad690afba2a451e6fade5e10",
+      "status_sha256": "b8c257d7f9d8d792e156bd887fd62a92c8d4afe991b8f61d6f9eff99ae290ed1",
+      "counts": {
+        "attempted": 2500,
+        "evaluated": 2500,
+        "failed": 0,
+        "no_detection": 0,
+        "error_samples": 0,
+        "failed_by_stage": {},
+        "failed_by_class": {},
+        "failed_by_class_and_stage": {},
+        "selected": 2500
+      },
+      "metrics": {
+        "top1_accuracy": 0.9232,
+        "macro_precision": 0.9245679796031908,
+        "macro_recall": 0.9231999999999999,
+        "macro_f1": 0.9232281465866181,
+        "correct": 2308,
+        "total": 2500,
+        "top3_accuracy": 0.9704,
+        "weighted_f1": 0.9232281465866181,
+        "cross_entropy": 0.3510673788323982,
+        "cross_entropy_source": "probabilities (clamped at 1e-12)",
+        "accuracy_over_attempted": 0.9232,
+        "conditional_top1_accuracy": 0.9232,
+        "conditional_top3_accuracy": 0.9704,
+        "conditional_macro_f1": 0.9232281465866181,
+        "all_attempt_top1_recognition_accuracy": 0.9232,
+        "all_attempt_top3_recognition_accuracy": 0.9704,
+        "all_attempt_macro_f1": 0.9232281465866181,
+        "available_predictions": 2500,
+        "accepted_predictions": 2292,
+        "abstained_predictions": 208,
+        "unavailable_predictions": 0,
+        "abstention_aware_top1": 0.8712,
+        "abstention_aware_top3": 0.9008,
+        "acceptance_coverage": 0.9168,
+        "accepted_accuracy": 0.9502617801047121,
+        "accepted_top3_accuracy": 0.9825479930191972,
+        "localization_coverage": 0.814,
+        "detection_coverage": 0.814,
+        "runtime_failure_images": 0,
+        "partial_failure_images": 0,
+        "runtime_failure_rate": 0.0,
+        "partial_failure_rate": 0.0,
+        "unavailable_rate": 0.0,
+        "expected_calibration_error": 0.022565957024589058,
+        "negative_log_likelihood": 0.3510673788323982,
+        "abstention_aware_macro_f1": 0.908072368973454,
+        "abstention_aware_weighted_f1": 0.9080723689734541,
+        "all_attempt_weighted_f1": 0.9232281465866181
+      },
+      "confidence": {
+        "all": {
+          "count": 2500,
+          "mean": 0.9236951757933636,
+          "median": 0.976182155277646
+        },
+        "correct": {
+          "count": 2308,
+          "mean": 0.9418819824211979,
+          "median": 0.981684097705563
+        },
+        "incorrect": {
+          "count": 192,
+          "mean": 0.7050746044546047,
+          "median": 0.7094801397460393
+        }
+      },
+      "latency_ms": {
+        "images": 2500,
+        "mean_ms": 338.6520542515864,
+        "median_ms": 338.2644025004993,
+        "p90_ms": 436.00824500026647,
+        "p95_ms": 467.9249199980404,
+        "max_ms": 1656.7819259980752,
+        "population": "all attempted images",
+        "source": "Decode through synchronized inference, including first request",
+        "first_request_ms": 1656.7819259980752
+      },
+      "runtime_audit": {
+        "error_stages": [],
+        "response_statuses": {
+          "ok": 1858,
+          "no_detection": 465,
+          "abstained": 177
+        },
+        "selected_sources": {
+          "full_image": 915,
+          "fusion": 1585
+        },
+        "selected_review_reasons": {
+          "low_confidence": 208
+        },
+        "detector_calls": 2500,
+        "classifier_calls": 5451,
+        "observation_clusters": 2500,
+        "repeated_observation_clusters": 0,
+        "missing_observation_ids": 0
+      },
+      "wildlife_groups": [
+        {
+          "group": "Amphibian",
+          "images": 200,
+          "species": 2,
+          "raw_top1": 0.905,
+          "raw_top3": 0.975,
+          "raw_macro_f1": 0.9188513391591266,
+          "abstention_aware_macro_f1": 0.9087938205585264,
+          "available_predictions": 200,
+          "accepted_predictions": 189,
+          "abstained_predictions": 11,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.875,
+          "abstention_aware_top3": 0.925,
+          "acceptance_coverage": 0.945,
+          "accepted_accuracy": 0.9259259259259259,
+          "accepted_top3_accuracy": 0.9788359788359788,
+          "localization_coverage": 0.565,
+          "detection_coverage": 0.565,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Bird",
+          "images": 1100,
+          "species": 11,
+          "raw_top1": 0.9381818181818182,
+          "raw_top3": 0.9745454545454545,
+          "raw_macro_f1": 0.9400194244563561,
+          "abstention_aware_macro_f1": 0.9231284911760032,
+          "available_predictions": 1100,
+          "accepted_predictions": 1010,
+          "abstained_predictions": 90,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.8872727272727273,
+          "abstention_aware_top3": 0.9063636363636364,
+          "acceptance_coverage": 0.9181818181818182,
+          "accepted_accuracy": 0.9663366336633663,
+          "accepted_top3_accuracy": 0.9871287128712871,
+          "localization_coverage": 0.8881818181818182,
+          "detection_coverage": 0.8881818181818182,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Mammal",
+          "images": 800,
+          "species": 8,
+          "raw_top1": 0.88875,
+          "raw_top3": 0.95125,
+          "raw_macro_f1": 0.8853037509678019,
+          "abstention_aware_macro_f1": 0.8750569070814688,
+          "available_predictions": 800,
+          "accepted_predictions": 720,
+          "abstained_predictions": 80,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.83125,
+          "abstention_aware_top3": 0.87375,
+          "acceptance_coverage": 0.9,
+          "accepted_accuracy": 0.9236111111111112,
+          "accepted_top3_accuracy": 0.9708333333333333,
+          "localization_coverage": 0.85875,
+          "detection_coverage": 0.85875,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Reptile",
+          "images": 400,
+          "species": 4,
+          "raw_top1": 0.96,
+          "raw_top3": 0.995,
+          "raw_macro_f1": 0.9550893273962164,
+          "abstention_aware_macro_f1": 0.9323382309078786,
+          "available_predictions": 400,
+          "accepted_predictions": 373,
+          "abstained_predictions": 27,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.905,
+          "abstention_aware_top3": 0.9275,
+          "acceptance_coverage": 0.9325,
+          "accepted_accuracy": 0.9705093833780161,
+          "accepted_top3_accuracy": 0.9946380697050938,
+          "localization_coverage": 0.645,
+          "detection_coverage": 0.645,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        }
+      ],
+      "observation_bootstrap_95ci": {
+        "resamples": 2000,
+        "seed": 42,
+        "level": 0.95,
+        "unit": "observation",
+        "denominator": "all_attempted_images",
+        "paired": false,
+        "clusters_first": 2500,
+        "clusters_second": null,
+        "top1_accuracy": [
+          0.9128,
+          0.934
+        ],
+        "macro_f1": [
+          0.912119717354539,
+          0.9333032003016355
+        ]
+      },
+      "high_confidence_errors": 55,
+      "top_confusions": [
+        {
+          "true_class_id": 11,
+          "true_species": "Lithobates clamitans",
+          "pred_class_id": 10,
+          "predicted_species": "Lithobates catesbeianus",
+          "count": 7,
+          "share_of_true_class": 0.07
+        },
+        {
+          "true_class_id": 23,
+          "true_species": "Vulpes vulpes",
+          "pred_class_id": 17,
+          "predicted_species": "Procyon lotor",
+          "count": 7,
+          "share_of_true_class": 0.07
+        },
+        {
+          "true_class_id": 17,
+          "true_species": "Procyon lotor",
+          "pred_class_id": 9,
+          "predicted_species": "Didelphis virginiana",
+          "count": 6,
+          "share_of_true_class": 0.06
+        },
+        {
+          "true_class_id": 0,
+          "true_species": "Anas platyrhynchos",
+          "pred_class_id": 2,
+          "predicted_species": "Branta canadensis",
+          "count": 5,
+          "share_of_true_class": 0.05
+        },
+        {
+          "true_class_id": 9,
+          "true_species": "Didelphis virginiana",
+          "pred_class_id": 17,
+          "predicted_species": "Procyon lotor",
+          "count": 5,
+          "share_of_true_class": 0.05
+        }
+      ]
+    },
+    "dmv_test_standalone": {
+      "mode": "standalone",
+      "split": "dmv_test",
+      "split_label": "DMV",
+      "run_directory": "outputs/final_evaluation/v2-standalone-formal-v1-dmv_test/dmv_test",
+      "effective_config_sha256": "ff9a8f9d584c02f0f75c8232441bee9ddd7c653cffe70ec22f1df18c4aba7dd2",
+      "config_file_sha256": "387f13ef48197d23c0c5075e6302657ee290205f58175a6aad9b323e318bf966",
+      "protocol_sha256": "b5df344b7381326ed1eb89939631d8c321a8e8f13477fbb78b5a2990c8ad7bb7",
+      "input_artifact_sha256": {
+        "checkpoint": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+        "classifier_provenance": "b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443",
+        "dataset_manifest": "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9",
+        "class_mapping": "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a",
+        "selected_policies": "30051bbf60114409bf7becfb45225aa533e36abb2084b943dce7585e91836d31",
+        "production_config": "7ae9fb939486abfd95c56b7f637b8d5a5a30a4439d30762990387ea2b63af057"
+      },
+      "verified_image_count": 1250,
+      "verified_output_artifact_count": 33,
+      "output_hash_inventory_sha256": "076bbea3a69aab50716f95e9bf985f26d543e7a1baffc0e4eb24fa106aee4c7e",
+      "metadata_sha256": "88c8a8a5cb30471e37c7402faf497877934c46fe4af37382d7da0f94dd4d1095",
+      "summary_sha256": "b5672b0625fc9fef0e9c1f9bfbdf8b6497ab105a6cecf0324331cb746a968f99",
+      "status_sha256": "438722aae498007d444588acadd3952cddb98fe1bdf5a97bf2cbdac854b4800f",
+      "counts": {
+        "attempted": 1250,
+        "evaluated": 1250,
+        "failed": 0,
+        "no_detection": 0,
+        "error_samples": 0,
+        "failed_by_stage": {},
+        "failed_by_class": {},
+        "failed_by_class_and_stage": {},
+        "selected": 1250
+      },
+      "metrics": {
+        "top1_accuracy": 0.9416,
+        "macro_precision": 0.9426983853378631,
+        "macro_recall": 0.9416,
+        "macro_f1": 0.9415888225432981,
+        "correct": 1177,
+        "total": 1250,
+        "top3_accuracy": 0.9792,
+        "weighted_f1": 0.9415888225432982,
+        "cross_entropy": 0.27613576506725285,
+        "cross_entropy_source": "probabilities (clamped at 1e-12)",
+        "accuracy_over_attempted": 0.9416,
+        "conditional_top1_accuracy": 0.9416,
+        "conditional_top3_accuracy": 0.9792,
+        "conditional_macro_f1": 0.9415888225432981,
+        "all_attempt_top1_recognition_accuracy": 0.9416,
+        "all_attempt_top3_recognition_accuracy": 0.9792,
+        "all_attempt_macro_f1": 0.9415888225432981,
+        "available_predictions": 1250,
+        "accepted_predictions": 1202,
+        "abstained_predictions": 48,
+        "unavailable_predictions": 0,
+        "abstention_aware_top1": 0.928,
+        "abstention_aware_top3": 0.9512,
+        "acceptance_coverage": 0.9616,
+        "accepted_accuracy": 0.9650582362728786,
+        "accepted_top3_accuracy": 0.9891846921797005,
+        "localization_coverage": null,
+        "detection_coverage": null,
+        "runtime_failure_images": 0,
+        "partial_failure_images": 0,
+        "runtime_failure_rate": 0.0,
+        "partial_failure_rate": 0.0,
+        "unavailable_rate": 0.0,
+        "expected_calibration_error": 0.030271923799117258,
+        "negative_log_likelihood": 0.27613576506725285,
+        "abstention_aware_macro_f1": 0.9454972961160725,
+        "abstention_aware_weighted_f1": 0.9454972961160726,
+        "all_attempt_weighted_f1": 0.9415888225432982
+      },
+      "confidence": {
+        "all": {
+          "count": 1250,
+          "mean": 0.9470400704756848,
+          "median": 0.9669174485343146
+        },
+        "correct": {
+          "count": 1177,
+          "mean": 0.9591043940471352,
+          "median": 0.9671301074061386
+        },
+        "incorrect": {
+          "count": 73,
+          "mean": 0.7525235109743541,
+          "median": 0.8221027957334254
+        }
+      },
+      "latency_ms": {
+        "images": 1250,
+        "mean_ms": 27.074226255985558,
+        "median_ms": 26.587924998239032,
+        "p90_ms": 30.77217299869517,
+        "p95_ms": 32.478586999786785,
+        "max_ms": 432.7985689997149,
+        "population": "all attempted images",
+        "source": "Decode through synchronized inference, including first request",
+        "first_request_ms": 432.7985689997149
+      },
+      "runtime_audit": {
+        "error_stages": [],
+        "response_statuses": {
+          "ok": 1202,
+          "abstained": 48
+        },
+        "selected_sources": {
+          "full_image": 1250
+        },
+        "selected_review_reasons": {
+          "low_confidence": 48
+        },
+        "detector_calls": 0,
+        "classifier_calls": 1250,
+        "observation_clusters": 1250,
+        "repeated_observation_clusters": 0,
+        "missing_observation_ids": 0
+      },
+      "wildlife_groups": [
+        {
+          "group": "Amphibian",
+          "images": 100,
+          "species": 2,
+          "raw_top1": 0.91,
+          "raw_top3": 0.98,
+          "raw_macro_f1": 0.9146440129449838,
+          "abstention_aware_macro_f1": 0.9080771235018239,
+          "available_predictions": 100,
+          "accepted_predictions": 97,
+          "abstained_predictions": 3,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.89,
+          "abstention_aware_top3": 0.95,
+          "acceptance_coverage": 0.97,
+          "accepted_accuracy": 0.9175257731958762,
+          "accepted_top3_accuracy": 0.979381443298969,
+          "localization_coverage": null,
+          "detection_coverage": null,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Bird",
+          "images": 550,
+          "species": 11,
+          "raw_top1": 0.9581818181818181,
+          "raw_top3": 0.9872727272727273,
+          "raw_macro_f1": 0.9582342292018285,
+          "abstention_aware_macro_f1": 0.9607465009611071,
+          "available_predictions": 550,
+          "accepted_predictions": 535,
+          "abstained_predictions": 15,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.9454545454545454,
+          "abstention_aware_top3": 0.9654545454545455,
+          "acceptance_coverage": 0.9727272727272728,
+          "accepted_accuracy": 0.9719626168224299,
+          "accepted_top3_accuracy": 0.9925233644859813,
+          "localization_coverage": null,
+          "detection_coverage": null,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Mammal",
+          "images": 400,
+          "species": 8,
+          "raw_top1": 0.9125,
+          "raw_top3": 0.96,
+          "raw_macro_f1": 0.9135405290282484,
+          "abstention_aware_macro_f1": 0.9230526272345806,
+          "available_predictions": 400,
+          "accepted_predictions": 375,
+          "abstained_predictions": 25,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.8975,
+          "abstention_aware_top3": 0.9225,
+          "acceptance_coverage": 0.9375,
+          "accepted_accuracy": 0.9573333333333334,
+          "accepted_top3_accuracy": 0.984,
+          "localization_coverage": null,
+          "detection_coverage": null,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Reptile",
+          "images": 200,
+          "species": 4,
+          "raw_top1": 0.97,
+          "raw_top3": 0.995,
+          "raw_macro_f1": 0.9653829460615965,
+          "abstention_aware_macro_f1": 0.9671614068623358,
+          "available_predictions": 200,
+          "accepted_predictions": 195,
+          "abstained_predictions": 5,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.96,
+          "abstention_aware_top3": 0.97,
+          "acceptance_coverage": 0.975,
+          "accepted_accuracy": 0.9846153846153847,
+          "accepted_top3_accuracy": 0.9948717948717949,
+          "localization_coverage": null,
+          "detection_coverage": null,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        }
+      ],
+      "observation_bootstrap_95ci": {
+        "resamples": 2000,
+        "seed": 42,
+        "level": 0.95,
+        "unit": "observation",
+        "denominator": "all_attempted_images",
+        "paired": false,
+        "clusters_first": 1250,
+        "clusters_second": null,
+        "top1_accuracy": [
+          0.928,
+          0.9544
+        ],
+        "macro_f1": [
+          0.9271539079168468,
+          0.9537328624986501
+        ]
+      },
+      "high_confidence_errors": 28,
+      "top_confusions": [
+        {
+          "true_class_id": 11,
+          "true_species": "Lithobates clamitans",
+          "pred_class_id": 10,
+          "predicted_species": "Lithobates catesbeianus",
+          "count": 5,
+          "share_of_true_class": 0.1
+        },
+        {
+          "true_class_id": 2,
+          "true_species": "Branta canadensis",
+          "pred_class_id": 0,
+          "predicted_species": "Anas platyrhynchos",
+          "count": 4,
+          "share_of_true_class": 0.08
+        },
+        {
+          "true_class_id": 9,
+          "true_species": "Didelphis virginiana",
+          "pred_class_id": 17,
+          "predicted_species": "Procyon lotor",
+          "count": 4,
+          "share_of_true_class": 0.08
+        },
+        {
+          "true_class_id": 0,
+          "true_species": "Anas platyrhynchos",
+          "pred_class_id": 2,
+          "predicted_species": "Branta canadensis",
+          "count": 2,
+          "share_of_true_class": 0.04
+        },
+        {
+          "true_class_id": 6,
+          "true_species": "Chrysemys picta",
+          "pred_class_id": 5,
+          "predicted_species": "Chelydra serpentina",
+          "count": 2,
+          "share_of_true_class": 0.04
+        }
+      ]
+    },
+    "dmv_test_adaptive": {
+      "mode": "adaptive",
+      "split": "dmv_test",
+      "split_label": "DMV",
+      "run_directory": "outputs/final_evaluation/v2-adaptive-formal-v1-dmv_test/dmv_test",
+      "effective_config_sha256": "340e02712c0ae8be1877fffae57cd4e51bd9b951372a011610fe00c3e8fdeedd",
+      "config_file_sha256": "4cf5257b1f602926ff97ae46d6f14a6528ed3c95889074713459ffe5c64d9579",
+      "protocol_sha256": "d35fe7c9aa145a2e13a2249a6b5c98faf94c132f5db2692c56479241cb2d963c",
+      "input_artifact_sha256": {
+        "checkpoint": "110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f",
+        "classifier_provenance": "b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443",
+        "dataset_manifest": "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9",
+        "class_mapping": "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a",
+        "selected_policies": "30051bbf60114409bf7becfb45225aa533e36abb2084b943dce7585e91836d31",
+        "production_config": "6a68a7f0e790ce8a57f7d71baa52728e2f30f491a5c301eede443b7f607b68cd",
+        "detector_onnx_sha256": "9a9f22b85046496fb3b8cdb9b8ad27a4485bf6daf1f43de7fb10f9b44e702c13",
+        "detector_manifest_sha256": "56ecf2dc6f43442d8710ea4d3d4b239b3032373fe6b85298a5befede3bb207fe",
+        "detector_labels_sha256": "71bd370ed7edc514c5acfc2fc352363b17585fe6ea7934a32f8933776ba94171"
+      },
+      "verified_image_count": 1250,
+      "verified_output_artifact_count": 33,
+      "output_hash_inventory_sha256": "8fa07301a65f8871a71368a61f46dd0fe652c8c2d712aa4c4d032f162a756414",
+      "metadata_sha256": "51846d0614f49d83f1aedaafb5eb0ca5cd9c3bacbc8def82265797a9a3a8f90c",
+      "summary_sha256": "81218e5c6aeb869431bc92b39abbe62847fe8f2b9f4076f84bce3cffe4e9acc0",
+      "status_sha256": "561aa1438bdad44cdaaaf6823eabdf87f533bfd4a5711efa96e7d2b3cf0f1e35",
+      "counts": {
+        "attempted": 1250,
+        "evaluated": 1250,
+        "failed": 0,
+        "no_detection": 0,
+        "error_samples": 0,
+        "failed_by_stage": {},
+        "failed_by_class": {},
+        "failed_by_class_and_stage": {},
+        "selected": 1250
+      },
+      "metrics": {
+        "top1_accuracy": 0.9424,
+        "macro_precision": 0.9436267193512248,
+        "macro_recall": 0.9423999999999999,
+        "macro_f1": 0.942422119977372,
+        "correct": 1178,
+        "total": 1250,
+        "top3_accuracy": 0.9776,
+        "weighted_f1": 0.9424221199773719,
+        "cross_entropy": 0.2764771512286814,
+        "cross_entropy_source": "probabilities (clamped at 1e-12)",
+        "accuracy_over_attempted": 0.9424,
+        "conditional_top1_accuracy": 0.9424,
+        "conditional_top3_accuracy": 0.9776,
+        "conditional_macro_f1": 0.942422119977372,
+        "all_attempt_top1_recognition_accuracy": 0.9424,
+        "all_attempt_top3_recognition_accuracy": 0.9776,
+        "all_attempt_macro_f1": 0.942422119977372,
+        "available_predictions": 1250,
+        "accepted_predictions": 1188,
+        "abstained_predictions": 62,
+        "unavailable_predictions": 0,
+        "abstention_aware_top1": 0.9128,
+        "abstention_aware_top3": 0.9408,
+        "acceptance_coverage": 0.9504,
+        "accepted_accuracy": 0.9604377104377104,
+        "accepted_top3_accuracy": 0.98989898989899,
+        "localization_coverage": 0.812,
+        "detection_coverage": 0.812,
+        "runtime_failure_images": 0,
+        "partial_failure_images": 0,
+        "runtime_failure_rate": 0.0,
+        "partial_failure_rate": 0.0,
+        "unavailable_rate": 0.0,
+        "expected_calibration_error": 0.023788665846245782,
+        "negative_log_likelihood": 0.2764771512286814,
+        "abstention_aware_macro_f1": 0.9355293565037506,
+        "abstention_aware_weighted_f1": 0.9355293565037506,
+        "all_attempt_weighted_f1": 0.9424221199773719
+      },
+      "confidence": {
+        "all": {
+          "count": 1250,
+          "mean": 0.939697114158849,
+          "median": 0.9813636690516544
+        },
+        "correct": {
+          "count": 1178,
+          "mean": 0.9535459214882507,
+          "median": 0.9828491537188426
+        },
+        "incorrect": {
+          "count": 72,
+          "mean": 0.7131152386861377,
+          "median": 0.7661412600000568
+        }
+      },
+      "latency_ms": {
+        "images": 1250,
+        "mean_ms": 342.8199986136111,
+        "median_ms": 342.68268500090926,
+        "p90_ms": 438.7704799992207,
+        "p95_ms": 470.0602140001138,
+        "max_ms": 1654.5505729991419,
+        "population": "all attempted images",
+        "source": "Decode through synchronized inference, including first request",
+        "first_request_ms": 1654.5505729991419
+      },
+      "runtime_audit": {
+        "error_stages": [],
+        "response_statuses": {
+          "ok": 964,
+          "no_detection": 235,
+          "abstained": 51
+        },
+        "selected_sources": {
+          "full_image": 451,
+          "fusion": 799
+        },
+        "selected_review_reasons": {
+          "low_confidence": 62
+        },
+        "detector_calls": 1250,
+        "classifier_calls": 2672,
+        "observation_clusters": 1250,
+        "repeated_observation_clusters": 0,
+        "missing_observation_ids": 0
+      },
+      "wildlife_groups": [
+        {
+          "group": "Amphibian",
+          "images": 100,
+          "species": 2,
+          "raw_top1": 0.92,
+          "raw_top3": 0.98,
+          "raw_macro_f1": 0.9247018394986861,
+          "abstention_aware_macro_f1": 0.9137788778877888,
+          "available_predictions": 100,
+          "accepted_predictions": 98,
+          "abstained_predictions": 2,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.9,
+          "abstention_aware_top3": 0.96,
+          "acceptance_coverage": 0.98,
+          "accepted_accuracy": 0.9183673469387755,
+          "accepted_top3_accuracy": 0.9795918367346939,
+          "localization_coverage": 0.5,
+          "detection_coverage": 0.5,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Bird",
+          "images": 550,
+          "species": 11,
+          "raw_top1": 0.9618181818181818,
+          "raw_top3": 0.9854545454545455,
+          "raw_macro_f1": 0.9592648199528875,
+          "abstention_aware_macro_f1": 0.9475301324584176,
+          "available_predictions": 550,
+          "accepted_predictions": 522,
+          "abstained_predictions": 28,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.9236363636363636,
+          "abstention_aware_top3": 0.9436363636363636,
+          "acceptance_coverage": 0.9490909090909091,
+          "accepted_accuracy": 0.9731800766283525,
+          "accepted_top3_accuracy": 0.9942528735632183,
+          "localization_coverage": 0.8927272727272727,
+          "detection_coverage": 0.8927272727272727,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Mammal",
+          "images": 400,
+          "species": 8,
+          "raw_top1": 0.915,
+          "raw_top3": 0.9575,
+          "raw_macro_f1": 0.91598794243255,
+          "abstention_aware_macro_f1": 0.9175567553780699,
+          "available_predictions": 400,
+          "accepted_predictions": 375,
+          "abstained_predictions": 25,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.89,
+          "abstention_aware_top3": 0.9225,
+          "acceptance_coverage": 0.9375,
+          "accepted_accuracy": 0.9493333333333334,
+          "accepted_top3_accuracy": 0.984,
+          "localization_coverage": 0.86,
+          "detection_coverage": 0.86,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        },
+        {
+          "group": "Reptile",
+          "images": 200,
+          "species": 4,
+          "raw_top1": 0.955,
+          "raw_top3": 0.995,
+          "raw_macro_f1": 0.9578331903736911,
+          "abstention_aware_macro_f1": 0.9493476641877587,
+          "available_predictions": 200,
+          "accepted_predictions": 193,
+          "abstained_predictions": 7,
+          "unavailable_predictions": 0,
+          "abstention_aware_top1": 0.935,
+          "abstention_aware_top3": 0.96,
+          "acceptance_coverage": 0.965,
+          "accepted_accuracy": 0.9689119170984456,
+          "accepted_top3_accuracy": 0.9948186528497409,
+          "localization_coverage": 0.65,
+          "detection_coverage": 0.65,
+          "runtime_failure_images": 0,
+          "partial_failure_images": 0,
+          "runtime_failure_rate": 0.0,
+          "partial_failure_rate": 0.0,
+          "unavailable_rate": 0.0
+        }
+      ],
+      "observation_bootstrap_95ci": {
+        "resamples": 2000,
+        "seed": 42,
+        "level": 0.95,
+        "unit": "observation",
+        "denominator": "all_attempted_images",
+        "paired": false,
+        "clusters_first": 1250,
+        "clusters_second": null,
+        "top1_accuracy": [
+          0.928,
+          0.9552
+        ],
+        "macro_f1": [
+          0.9278959711297042,
+          0.9544693915026059
+        ]
+      },
+      "high_confidence_errors": 23,
+      "top_confusions": [
+        {
+          "true_class_id": 2,
+          "true_species": "Branta canadensis",
+          "pred_class_id": 0,
+          "predicted_species": "Anas platyrhynchos",
+          "count": 4,
+          "share_of_true_class": 0.08
+        },
+        {
+          "true_class_id": 9,
+          "true_species": "Didelphis virginiana",
+          "pred_class_id": 17,
+          "predicted_species": "Procyon lotor",
+          "count": 4,
+          "share_of_true_class": 0.08
+        },
+        {
+          "true_class_id": 11,
+          "true_species": "Lithobates clamitans",
+          "pred_class_id": 10,
+          "predicted_species": "Lithobates catesbeianus",
+          "count": 4,
+          "share_of_true_class": 0.08
+        },
+        {
+          "true_class_id": 6,
+          "true_species": "Chrysemys picta",
+          "pred_class_id": 5,
+          "predicted_species": "Chelydra serpentina",
+          "count": 3,
+          "share_of_true_class": 0.06
+        },
+        {
+          "true_class_id": 0,
+          "true_species": "Anas platyrhynchos",
+          "pred_class_id": 2,
+          "predicted_species": "Branta canadensis",
+          "count": 2,
+          "share_of_true_class": 0.04
+        }
+      ]
+    }
+  },
+  "comparisons": {
+    "standalone_regional": {
+      "directory": "outputs/final_evaluation/v2-standalone-regional-v1",
+      "comparison_summary_sha256": "f992baa68b8dbe325dd927f4c90bf3f9c5e06704c96fd0e5bd1ab0593c34a77f",
+      "comparison_output_sha256": {
+        "comparison.md": "be6ae65cd25c230ff7d53eb4cf2f37d3f8670036608fba4d49d4bde007901b61",
+        "comparison_confusions.csv": "485fa0b851db2203e62be6000a67a3771a014a853802d007fad30fbbaca6c396",
+        "comparison_overall.csv": "e97705a9805bc9472c24965a344c1c6dcbe4bf8937847c05caa82584538c3272",
+        "comparison_overall.png": "6ed0650e118e412f0cd945769c1ae401c8ae5c0b5c8c7a643d3fd4940d2a37e9",
+        "comparison_per_class.csv": "2f9a0eea1e0e638d9c77174144224ce427dac0d5642cc5377022502c62c1e849",
+        "comparison_per_class_f1.png": "3c16200678c710e7b5b673870aec0ae452f6f010d1454bb9dc635d0bc9371e34",
+        "comparison_runtime_errors.csv": "75818e7d97cffe10d743c4fbfcbb4d15839968cc2ebf2ffe657da141fedcc9ab",
+        "comparison_summary.json": "f992baa68b8dbe325dd927f4c90bf3f9c5e06704c96fd0e5bd1ab0593c34a77f",
+        "comparison_wildlife_groups.csv": "9ed26c589bd21a5ff978fe03a3504e9b4b8b4322dc5a8fda3a1a5bb855693797"
+      },
+      "first": "test_standalone",
+      "second": "dmv_test_standalone",
+      "comparison_type": "formal_general_vs_dmv",
+      "overall": [
+        {
+          "metric": "conditional_top1_accuracy",
+          "first": 0.9252,
+          "second": 0.9416,
+          "difference": 0.01639999999999997
+        },
+        {
+          "metric": "conditional_top3_accuracy",
+          "first": 0.9704,
+          "second": 0.9792,
+          "difference": 0.008799999999999919
+        },
+        {
+          "metric": "conditional_macro_f1",
+          "first": 0.9252473163839607,
+          "second": 0.9415888225432981,
+          "difference": 0.016341506159337382
+        },
+        {
+          "metric": "all_attempt_top1_recognition_accuracy",
+          "first": 0.9252,
+          "second": 0.9416,
+          "difference": 0.01639999999999997
+        },
+        {
+          "metric": "all_attempt_top3_recognition_accuracy",
+          "first": 0.9704,
+          "second": 0.9792,
+          "difference": 0.008799999999999919
+        },
+        {
+          "metric": "all_attempt_macro_f1",
+          "first": 0.9252473163839607,
+          "second": 0.9415888225432981,
+          "difference": 0.016341506159337382
+        },
+        {
+          "metric": "weighted_f1",
+          "first": 0.9252473163839607,
+          "second": 0.9415888225432982,
+          "difference": 0.016341506159337493
+        },
+        {
+          "metric": "macro_precision",
+          "first": 0.9267988227723256,
+          "second": 0.9426983853378631,
+          "difference": 0.015899562565537484
+        },
+        {
+          "metric": "macro_recall",
+          "first": 0.9251999999999999,
+          "second": 0.9416,
+          "difference": 0.01640000000000008
+        },
+        {
+          "metric": "cross_entropy",
+          "first": 0.3565383565700887,
+          "second": 0.27613576506725285,
+          "difference": -0.08040259150283585
+        },
+        {
+          "metric": "abstention_aware_top1",
+          "first": 0.9068,
+          "second": 0.928,
+          "difference": 0.021199999999999997
+        },
+        {
+          "metric": "abstention_aware_top3",
+          "first": 0.9388,
+          "second": 0.9512,
+          "difference": 0.012400000000000078
+        },
+        {
+          "metric": "all_attempt_weighted_f1",
+          "first": 0.9252473163839607,
+          "second": 0.9415888225432982,
+          "difference": 0.016341506159337493
+        },
+        {
+          "metric": "abstention_aware_macro_f1",
+          "first": 0.9267392742255712,
+          "second": 0.9454972961160725,
+          "difference": 0.018758021890501242
+        },
+        {
+          "metric": "abstention_aware_weighted_f1",
+          "first": 0.9267392742255711,
+          "second": 0.9454972961160726,
+          "difference": 0.018758021890501464
+        },
+        {
+          "metric": "acceptance_coverage",
+          "first": 0.9556,
+          "second": 0.9616,
+          "difference": 0.006000000000000005
+        },
+        {
+          "metric": "accepted_accuracy",
+          "first": 0.9489326077856843,
+          "second": 0.9650582362728786,
+          "difference": 0.016125628487194232
+        },
+        {
+          "metric": "accepted_top3_accuracy",
+          "first": 0.9824194223524487,
+          "second": 0.9891846921797005,
+          "difference": 0.006765269827251785
+        },
+        {
+          "metric": "localization_coverage",
+          "first": null,
+          "second": null,
+          "difference": null
+        },
+        {
+          "metric": "detection_coverage",
+          "first": null,
+          "second": null,
+          "difference": null
+        },
+        {
+          "metric": "expected_calibration_error",
+          "first": 0.024049297502470923,
+          "second": 0.030271923799117258,
+          "difference": 0.006222626296646334
+        },
+        {
+          "metric": "negative_log_likelihood",
+          "first": 0.3565383565700887,
+          "second": 0.27613576506725285,
+          "difference": -0.08040259150283585
+        },
+        {
+          "metric": "runtime_failure_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "partial_failure_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "unavailable_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "attempted_images",
+          "first": 2500,
+          "second": 1250,
+          "difference": -1250
+        },
+        {
+          "metric": "evaluated_images",
+          "first": 2500,
+          "second": 1250,
+          "difference": -1250
+        },
+        {
+          "metric": "failed_images",
+          "first": 0,
+          "second": 0,
+          "difference": 0
+        }
+      ],
+      "warnings": [],
+      "difference_bootstrap_95ci": {
+        "resamples": 2000,
+        "seed": 42,
+        "level": 0.95,
+        "unit": "observation",
+        "denominator": "all_attempted_images",
+        "paired": false,
+        "clusters_first": 2500,
+        "clusters_second": 1250,
+        "top1_accuracy_difference": [
+          -0.0008000000000000229,
+          0.03400000000000003
+        ],
+        "macro_f1_difference": [
+          -0.0009761026716108567,
+          0.03372227963424679
+        ]
+      },
+      "paired_top1": null,
+      "top_confusions": [
+        {
+          "true_species": "Lithobates clamitans",
+          "predicted_species": "Lithobates catesbeianus",
+          "count_first": 7,
+          "share_first": 0.07,
+          "count_second": 5,
+          "share_second": 0.1,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Didelphis virginiana",
+          "predicted_species": "Procyon lotor",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 4,
+          "share_second": 0.08,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Anas platyrhynchos",
+          "predicted_species": "Branta canadensis",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 2,
+          "share_second": 0.04,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Procyon lotor",
+          "predicted_species": "Didelphis virginiana",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 1,
+          "share_second": 0.02,
+          "in_top_list": "first only"
+        },
+        {
+          "true_species": "Procyon lotor",
+          "predicted_species": "Marmota monax",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 1,
+          "share_second": 0.02,
+          "in_top_list": "first only"
+        }
+      ]
+    },
+    "adaptive_regional": {
+      "directory": "outputs/final_evaluation/v2-adaptive-regional-v1",
+      "comparison_summary_sha256": "f05170ff6f7bd41e97a298f45af20f25756c4a15a73b5334422c4718eef7fa11",
+      "comparison_output_sha256": {
+        "comparison.md": "75f9c6b508a0d73688ad438ca08782fe50cc3091aa2aac3de644c83def4fab01",
+        "comparison_confusions.csv": "14fccc295a6e7d3665ecd7ff7fb19dee4971e2f53f497b0acd241b37180d1524",
+        "comparison_overall.csv": "27342de94da245cb82916340969d342a22cc6b5377c82c9b2b7cee9167b1da21",
+        "comparison_overall.png": "6bcee7024b1e280b82eee62214704cc428478e454eeb6215c7fc3c09819903fa",
+        "comparison_per_class.csv": "d8d4867058f046ffc73ef02dc47e3f2c04d1a1aaaa9a30e4709e6d815829dde9",
+        "comparison_per_class_f1.png": "e228916a4501a1a59a74c0d754ffb0b6b473e759f381526a1f93dc8dd20bbbc5",
+        "comparison_runtime_errors.csv": "75818e7d97cffe10d743c4fbfcbb4d15839968cc2ebf2ffe657da141fedcc9ab",
+        "comparison_summary.json": "f05170ff6f7bd41e97a298f45af20f25756c4a15a73b5334422c4718eef7fa11",
+        "comparison_wildlife_groups.csv": "c006c564951243de348e622f35eb3209a0cc35194167422d66e854f560276ca2"
+      },
+      "first": "test_adaptive",
+      "second": "dmv_test_adaptive",
+      "comparison_type": "formal_general_vs_dmv",
+      "overall": [
+        {
+          "metric": "conditional_top1_accuracy",
+          "first": 0.9232,
+          "second": 0.9424,
+          "difference": 0.019199999999999995
+        },
+        {
+          "metric": "conditional_top3_accuracy",
+          "first": 0.9704,
+          "second": 0.9776,
+          "difference": 0.007199999999999984
+        },
+        {
+          "metric": "conditional_macro_f1",
+          "first": 0.9232281465866181,
+          "second": 0.942422119977372,
+          "difference": 0.019193973390753905
+        },
+        {
+          "metric": "all_attempt_top1_recognition_accuracy",
+          "first": 0.9232,
+          "second": 0.9424,
+          "difference": 0.019199999999999995
+        },
+        {
+          "metric": "all_attempt_top3_recognition_accuracy",
+          "first": 0.9704,
+          "second": 0.9776,
+          "difference": 0.007199999999999984
+        },
+        {
+          "metric": "all_attempt_macro_f1",
+          "first": 0.9232281465866181,
+          "second": 0.942422119977372,
+          "difference": 0.019193973390753905
+        },
+        {
+          "metric": "weighted_f1",
+          "first": 0.9232281465866181,
+          "second": 0.9424221199773719,
+          "difference": 0.019193973390753793
+        },
+        {
+          "metric": "macro_precision",
+          "first": 0.9245679796031908,
+          "second": 0.9436267193512248,
+          "difference": 0.01905873974803396
+        },
+        {
+          "metric": "macro_recall",
+          "first": 0.9231999999999999,
+          "second": 0.9423999999999999,
+          "difference": 0.019199999999999995
+        },
+        {
+          "metric": "cross_entropy",
+          "first": 0.3510673788323982,
+          "second": 0.2764771512286814,
+          "difference": -0.07459022760371681
+        },
+        {
+          "metric": "abstention_aware_top1",
+          "first": 0.8712,
+          "second": 0.9128,
+          "difference": 0.04159999999999997
+        },
+        {
+          "metric": "abstention_aware_top3",
+          "first": 0.9008,
+          "second": 0.9408,
+          "difference": 0.039999999999999925
+        },
+        {
+          "metric": "all_attempt_weighted_f1",
+          "first": 0.9232281465866181,
+          "second": 0.9424221199773719,
+          "difference": 0.019193973390753793
+        },
+        {
+          "metric": "abstention_aware_macro_f1",
+          "first": 0.908072368973454,
+          "second": 0.9355293565037506,
+          "difference": 0.027456987530296573
+        },
+        {
+          "metric": "abstention_aware_weighted_f1",
+          "first": 0.9080723689734541,
+          "second": 0.9355293565037506,
+          "difference": 0.02745698753029646
+        },
+        {
+          "metric": "acceptance_coverage",
+          "first": 0.9168,
+          "second": 0.9504,
+          "difference": 0.033600000000000074
+        },
+        {
+          "metric": "accepted_accuracy",
+          "first": 0.9502617801047121,
+          "second": 0.9604377104377104,
+          "difference": 0.01017593033299835
+        },
+        {
+          "metric": "accepted_top3_accuracy",
+          "first": 0.9825479930191972,
+          "second": 0.98989898989899,
+          "difference": 0.007350996879792793
+        },
+        {
+          "metric": "localization_coverage",
+          "first": 0.814,
+          "second": 0.812,
+          "difference": -0.0019999999999998908
+        },
+        {
+          "metric": "detection_coverage",
+          "first": 0.814,
+          "second": 0.812,
+          "difference": -0.0019999999999998908
+        },
+        {
+          "metric": "expected_calibration_error",
+          "first": 0.022565957024589058,
+          "second": 0.023788665846245782,
+          "difference": 0.0012227088216567247
+        },
+        {
+          "metric": "negative_log_likelihood",
+          "first": 0.3510673788323982,
+          "second": 0.2764771512286814,
+          "difference": -0.07459022760371681
+        },
+        {
+          "metric": "runtime_failure_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "partial_failure_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "unavailable_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "attempted_images",
+          "first": 2500,
+          "second": 1250,
+          "difference": -1250
+        },
+        {
+          "metric": "evaluated_images",
+          "first": 2500,
+          "second": 1250,
+          "difference": -1250
+        },
+        {
+          "metric": "failed_images",
+          "first": 0,
+          "second": 0,
+          "difference": 0
+        }
+      ],
+      "warnings": [],
+      "difference_bootstrap_95ci": {
+        "resamples": 2000,
+        "seed": 42,
+        "level": 0.95,
+        "unit": "observation",
+        "denominator": "all_attempted_images",
+        "paired": false,
+        "clusters_first": 2500,
+        "clusters_second": 1250,
+        "top1_accuracy_difference": [
+          0.0020000000000000018,
+          0.03639999999999999
+        ],
+        "macro_f1_difference": [
+          0.002199947832652427,
+          0.03578554726719885
+        ]
+      },
+      "paired_top1": null,
+      "top_confusions": [
+        {
+          "true_species": "Lithobates clamitans",
+          "predicted_species": "Lithobates catesbeianus",
+          "count_first": 7,
+          "share_first": 0.07,
+          "count_second": 4,
+          "share_second": 0.08,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Didelphis virginiana",
+          "predicted_species": "Procyon lotor",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 4,
+          "share_second": 0.08,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Vulpes vulpes",
+          "predicted_species": "Procyon lotor",
+          "count_first": 7,
+          "share_first": 0.07,
+          "count_second": 1,
+          "share_second": 0.02,
+          "in_top_list": "first only"
+        },
+        {
+          "true_species": "Anas platyrhynchos",
+          "predicted_species": "Branta canadensis",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 2,
+          "share_second": 0.04,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Procyon lotor",
+          "predicted_species": "Didelphis virginiana",
+          "count_first": 6,
+          "share_first": 0.06,
+          "count_second": 1,
+          "share_second": 0.02,
+          "in_top_list": "first only"
+        }
+      ]
+    },
+    "general_matched": {
+      "directory": "outputs/final_evaluation/v2-general-matched-v1",
+      "comparison_summary_sha256": "fd8d3477e61d771967dd0d1532386c8ecec00fe01b368722f2d8538a9d0892bc",
+      "comparison_output_sha256": {
+        "comparison.md": "a1f00de34dcc5483539d1e2e7ae17f0c414fd010de88d42281a83fb213784714",
+        "comparison_confusions.csv": "cce2f8726f651c6acae2497b15c0995bcab2b884ac2b3235b9afc96ceec23dc7",
+        "comparison_overall.csv": "7690a09a27e73e049464cfa2dde086f6447667b57d254af6aa02beef7a7f3be6",
+        "comparison_overall.png": "e125a5c11fb89b5351fa49d33d81067451a0acab7126ba1f0bee0e1cb68142e2",
+        "comparison_per_class.csv": "72e785ca0f7484d5e9d9b43bb5838ab718e16dbb7b5250ef85505d38a7a7a4a3",
+        "comparison_per_class_f1.png": "d4722aff1a739a8c371f447fb1198246d1b9de8c5e20fbb76db67932b9c2595a",
+        "comparison_runtime_errors.csv": "75818e7d97cffe10d743c4fbfcbb4d15839968cc2ebf2ffe657da141fedcc9ab",
+        "comparison_summary.json": "fd8d3477e61d771967dd0d1532386c8ecec00fe01b368722f2d8538a9d0892bc",
+        "comparison_wildlife_groups.csv": "63e937f88e3273530bdedcda78d69ac4d140b51627b72b8d958998a2056130e2"
+      },
+      "first": "test_standalone",
+      "second": "test_adaptive",
+      "comparison_type": "formal_matched_modes",
+      "overall": [
+        {
+          "metric": "conditional_top1_accuracy",
+          "first": 0.9252,
+          "second": 0.9232,
+          "difference": -0.0020000000000000018
+        },
+        {
+          "metric": "conditional_top3_accuracy",
+          "first": 0.9704,
+          "second": 0.9704,
+          "difference": 0.0
+        },
+        {
+          "metric": "conditional_macro_f1",
+          "first": 0.9252473163839607,
+          "second": 0.9232281465866181,
+          "difference": -0.0020191697973426237
+        },
+        {
+          "metric": "all_attempt_top1_recognition_accuracy",
+          "first": 0.9252,
+          "second": 0.9232,
+          "difference": -0.0020000000000000018
+        },
+        {
+          "metric": "all_attempt_top3_recognition_accuracy",
+          "first": 0.9704,
+          "second": 0.9704,
+          "difference": 0.0
+        },
+        {
+          "metric": "all_attempt_macro_f1",
+          "first": 0.9252473163839607,
+          "second": 0.9232281465866181,
+          "difference": -0.0020191697973426237
+        },
+        {
+          "metric": "weighted_f1",
+          "first": 0.9252473163839607,
+          "second": 0.9232281465866181,
+          "difference": -0.0020191697973426237
+        },
+        {
+          "metric": "macro_precision",
+          "first": 0.9267988227723256,
+          "second": 0.9245679796031908,
+          "difference": -0.0022308431691347996
+        },
+        {
+          "metric": "macro_recall",
+          "first": 0.9251999999999999,
+          "second": 0.9231999999999999,
+          "difference": -0.0020000000000000018
+        },
+        {
+          "metric": "cross_entropy",
+          "first": 0.3565383565700887,
+          "second": 0.3510673788323982,
+          "difference": -0.005470977737690508
+        },
+        {
+          "metric": "abstention_aware_top1",
+          "first": 0.9068,
+          "second": 0.8712,
+          "difference": -0.035600000000000076
+        },
+        {
+          "metric": "abstention_aware_top3",
+          "first": 0.9388,
+          "second": 0.9008,
+          "difference": -0.03799999999999992
+        },
+        {
+          "metric": "all_attempt_weighted_f1",
+          "first": 0.9252473163839607,
+          "second": 0.9232281465866181,
+          "difference": -0.0020191697973426237
+        },
+        {
+          "metric": "abstention_aware_macro_f1",
+          "first": 0.9267392742255712,
+          "second": 0.908072368973454,
+          "difference": -0.018666905252117227
+        },
+        {
+          "metric": "abstention_aware_weighted_f1",
+          "first": 0.9267392742255711,
+          "second": 0.9080723689734541,
+          "difference": -0.018666905252117005
+        },
+        {
+          "metric": "acceptance_coverage",
+          "first": 0.9556,
+          "second": 0.9168,
+          "difference": -0.03880000000000006
+        },
+        {
+          "metric": "accepted_accuracy",
+          "first": 0.9489326077856843,
+          "second": 0.9502617801047121,
+          "difference": 0.0013291723190277382
+        },
+        {
+          "metric": "accepted_top3_accuracy",
+          "first": 0.9824194223524487,
+          "second": 0.9825479930191972,
+          "difference": 0.00012857066674842876
+        },
+        {
+          "metric": "localization_coverage",
+          "first": null,
+          "second": 0.814,
+          "difference": null
+        },
+        {
+          "metric": "detection_coverage",
+          "first": null,
+          "second": 0.814,
+          "difference": null
+        },
+        {
+          "metric": "expected_calibration_error",
+          "first": 0.024049297502470923,
+          "second": 0.022565957024589058,
+          "difference": -0.0014833404778818657
+        },
+        {
+          "metric": "negative_log_likelihood",
+          "first": 0.3565383565700887,
+          "second": 0.3510673788323982,
+          "difference": -0.005470977737690508
+        },
+        {
+          "metric": "runtime_failure_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "partial_failure_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "unavailable_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "attempted_images",
+          "first": 2500,
+          "second": 2500,
+          "difference": 0
+        },
+        {
+          "metric": "evaluated_images",
+          "first": 2500,
+          "second": 2500,
+          "difference": 0
+        },
+        {
+          "metric": "failed_images",
+          "first": 0,
+          "second": 0,
+          "difference": 0
+        }
+      ],
+      "warnings": [],
+      "difference_bootstrap_95ci": {
+        "resamples": 2000,
+        "seed": 42,
+        "level": 0.95,
+        "unit": "observation",
+        "denominator": "all_attempted_images",
+        "paired": true,
+        "clusters_first": 2500,
+        "clusters_second": 2500,
+        "top1_accuracy_difference": [
+          -0.006800000000000028,
+          0.0024000000000000687
+        ],
+        "macro_f1_difference": [
+          -0.007001179357580045,
+          0.002508499869005476
+        ]
+      },
+      "paired_top1": {
+        "correct_to_correct": 2292,
+        "correct_to_miss": 21,
+        "miss_to_correct": 16,
+        "miss_to_miss": 171
+      },
+      "top_confusions": [
+        {
+          "true_species": "Lithobates clamitans",
+          "predicted_species": "Lithobates catesbeianus",
+          "count_first": 7,
+          "share_first": 0.07,
+          "count_second": 7,
+          "share_second": 0.07,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Vulpes vulpes",
+          "predicted_species": "Procyon lotor",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 7,
+          "share_second": 0.07,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Procyon lotor",
+          "predicted_species": "Didelphis virginiana",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 6,
+          "share_second": 0.06,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Anas platyrhynchos",
+          "predicted_species": "Branta canadensis",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 5,
+          "share_second": 0.05,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Didelphis virginiana",
+          "predicted_species": "Procyon lotor",
+          "count_first": 5,
+          "share_first": 0.05,
+          "count_second": 5,
+          "share_second": 0.05,
+          "in_top_list": "both"
+        }
+      ]
+    },
+    "dmv_matched": {
+      "directory": "outputs/final_evaluation/v2-dmv-matched-v1",
+      "comparison_summary_sha256": "967d35e9d29032fab4a2e4db9d19cb832d6b201ba09d3a4c5ba8317b2c214028",
+      "comparison_output_sha256": {
+        "comparison.md": "1076d4c751110dbdd98125cd0b1f6237e48e0d35b6898223aef41fe0f674c8fd",
+        "comparison_confusions.csv": "537b8658a6475cff2b46dcc7f26466300feab3e29311659ddbfff62b6062da9d",
+        "comparison_overall.csv": "e06d2675cf9dfa94aafc96d4c06b84c79160a7215f8343ec12462e1ed1356da4",
+        "comparison_overall.png": "2e5f936a378c4fcb56b5274656e9010ea2d84b72059c43f971d4adfc452accef",
+        "comparison_per_class.csv": "14f2c7b7047cbcb1c497c9ca4531a20e71756b30c67da9e03c9b814e2c5a68b7",
+        "comparison_per_class_f1.png": "8abb202884ceb629d6d0131137dbefcfea31a612442280cb4e8388a85cbf484b",
+        "comparison_runtime_errors.csv": "75818e7d97cffe10d743c4fbfcbb4d15839968cc2ebf2ffe657da141fedcc9ab",
+        "comparison_summary.json": "967d35e9d29032fab4a2e4db9d19cb832d6b201ba09d3a4c5ba8317b2c214028",
+        "comparison_wildlife_groups.csv": "646a36850cb606a1414043efbfa668e927cf107650b7fb16de9bd3687125a754"
+      },
+      "first": "dmv_test_standalone",
+      "second": "dmv_test_adaptive",
+      "comparison_type": "formal_matched_modes",
+      "overall": [
+        {
+          "metric": "conditional_top1_accuracy",
+          "first": 0.9416,
+          "second": 0.9424,
+          "difference": 0.0008000000000000229
+        },
+        {
+          "metric": "conditional_top3_accuracy",
+          "first": 0.9792,
+          "second": 0.9776,
+          "difference": -0.0015999999999999348
+        },
+        {
+          "metric": "conditional_macro_f1",
+          "first": 0.9415888225432981,
+          "second": 0.942422119977372,
+          "difference": 0.0008332974340738986
+        },
+        {
+          "metric": "all_attempt_top1_recognition_accuracy",
+          "first": 0.9416,
+          "second": 0.9424,
+          "difference": 0.0008000000000000229
+        },
+        {
+          "metric": "all_attempt_top3_recognition_accuracy",
+          "first": 0.9792,
+          "second": 0.9776,
+          "difference": -0.0015999999999999348
+        },
+        {
+          "metric": "all_attempt_macro_f1",
+          "first": 0.9415888225432981,
+          "second": 0.942422119977372,
+          "difference": 0.0008332974340738986
+        },
+        {
+          "metric": "weighted_f1",
+          "first": 0.9415888225432982,
+          "second": 0.9424221199773719,
+          "difference": 0.0008332974340736765
+        },
+        {
+          "metric": "macro_precision",
+          "first": 0.9426983853378631,
+          "second": 0.9436267193512248,
+          "difference": 0.0009283340133616758
+        },
+        {
+          "metric": "macro_recall",
+          "first": 0.9416,
+          "second": 0.9423999999999999,
+          "difference": 0.0007999999999999119
+        },
+        {
+          "metric": "cross_entropy",
+          "first": 0.27613576506725285,
+          "second": 0.2764771512286814,
+          "difference": 0.0003413861614285363
+        },
+        {
+          "metric": "abstention_aware_top1",
+          "first": 0.928,
+          "second": 0.9128,
+          "difference": -0.015200000000000102
+        },
+        {
+          "metric": "abstention_aware_top3",
+          "first": 0.9512,
+          "second": 0.9408,
+          "difference": -0.010400000000000076
+        },
+        {
+          "metric": "all_attempt_weighted_f1",
+          "first": 0.9415888225432982,
+          "second": 0.9424221199773719,
+          "difference": 0.0008332974340736765
+        },
+        {
+          "metric": "abstention_aware_macro_f1",
+          "first": 0.9454972961160725,
+          "second": 0.9355293565037506,
+          "difference": -0.009967939612321897
+        },
+        {
+          "metric": "abstention_aware_weighted_f1",
+          "first": 0.9454972961160726,
+          "second": 0.9355293565037506,
+          "difference": -0.009967939612322008
+        },
+        {
+          "metric": "acceptance_coverage",
+          "first": 0.9616,
+          "second": 0.9504,
+          "difference": -0.011199999999999988
+        },
+        {
+          "metric": "accepted_accuracy",
+          "first": 0.9650582362728786,
+          "second": 0.9604377104377104,
+          "difference": -0.004620525835168143
+        },
+        {
+          "metric": "accepted_top3_accuracy",
+          "first": 0.9891846921797005,
+          "second": 0.98989898989899,
+          "difference": 0.0007142977192894362
+        },
+        {
+          "metric": "localization_coverage",
+          "first": null,
+          "second": 0.812,
+          "difference": null
+        },
+        {
+          "metric": "detection_coverage",
+          "first": null,
+          "second": 0.812,
+          "difference": null
+        },
+        {
+          "metric": "expected_calibration_error",
+          "first": 0.030271923799117258,
+          "second": 0.023788665846245782,
+          "difference": -0.006483257952871475
+        },
+        {
+          "metric": "negative_log_likelihood",
+          "first": 0.27613576506725285,
+          "second": 0.2764771512286814,
+          "difference": 0.0003413861614285363
+        },
+        {
+          "metric": "runtime_failure_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "partial_failure_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "unavailable_rate",
+          "first": 0.0,
+          "second": 0.0,
+          "difference": 0.0
+        },
+        {
+          "metric": "attempted_images",
+          "first": 1250,
+          "second": 1250,
+          "difference": 0
+        },
+        {
+          "metric": "evaluated_images",
+          "first": 1250,
+          "second": 1250,
+          "difference": 0
+        },
+        {
+          "metric": "failed_images",
+          "first": 0,
+          "second": 0,
+          "difference": 0
+        }
+      ],
+      "warnings": [],
+      "difference_bootstrap_95ci": {
+        "resamples": 2000,
+        "seed": 42,
+        "level": 0.95,
+        "unit": "observation",
+        "denominator": "all_attempted_images",
+        "paired": true,
+        "clusters_first": 1250,
+        "clusters_second": 1250,
+        "top1_accuracy_difference": [
+          -0.0040000000000000036,
+          0.005600000000000049
+        ],
+        "macro_f1_difference": [
+          -0.0041715116184146694,
+          0.006181695739514992
+        ]
+      },
+      "paired_top1": {
+        "correct_to_correct": 1172,
+        "correct_to_miss": 5,
+        "miss_to_correct": 6,
+        "miss_to_miss": 67
+      },
+      "top_confusions": [
+        {
+          "true_species": "Lithobates clamitans",
+          "predicted_species": "Lithobates catesbeianus",
+          "count_first": 5,
+          "share_first": 0.1,
+          "count_second": 4,
+          "share_second": 0.08,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Branta canadensis",
+          "predicted_species": "Anas platyrhynchos",
+          "count_first": 4,
+          "share_first": 0.08,
+          "count_second": 4,
+          "share_second": 0.08,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Didelphis virginiana",
+          "predicted_species": "Procyon lotor",
+          "count_first": 4,
+          "share_first": 0.08,
+          "count_second": 4,
+          "share_second": 0.08,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Chrysemys picta",
+          "predicted_species": "Chelydra serpentina",
+          "count_first": 2,
+          "share_first": 0.04,
+          "count_second": 3,
+          "share_second": 0.06,
+          "in_top_list": "both"
+        },
+        {
+          "true_species": "Anas platyrhynchos",
+          "predicted_species": "Branta canadensis",
+          "count_first": 2,
+          "share_first": 0.04,
+          "count_second": 2,
+          "share_second": 0.04,
+          "in_top_list": "both"
+        }
+      ]
+    }
+  }
+}
