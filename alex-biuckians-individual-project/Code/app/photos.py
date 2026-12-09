@@ -1,0 +1,74 @@
+"""Optional photo retention for the observation history (issue #19).
+
+When the user allows it, a downsized copy of an identified photo is saved under the
+configured, Git-ignored photo directory (``outputs/app/photos`` by default). The file
+name is stored as the observation's ``image_ref``. Only names written by this module
+are ever read back, so an ``image_ref`` cannot point outside the photo directory.
+"""
+
+import base64
+import io
+import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+
+MAX_SIDE = 1280
+THUMB_SIDE = 96
+_REF = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{64})\.jpg")
+
+
+def save_photo(photo_dir, fingerprint: str, image: Image.Image) -> str:
+    """Save a downsized JPEG named after the photo fingerprint; return its image_ref."""
+    ref = f"{fingerprint}.jpg"
+    if len(fingerprint) != 64 or not _REF.fullmatch(ref):
+        raise ValueError("fingerprint must be a hexadecimal SHA-256 digest")
+    path = Path(photo_dir) / ref
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        copy = image.convert("RGB")
+        copy.thumbnail((MAX_SIDE, MAX_SIDE))
+        with TemporaryDirectory(dir=path.parent) as directory:
+            temporary = Path(directory) / ref
+            copy.save(temporary, format="JPEG", quality=85)
+            temporary.replace(path)
+    return ref
+
+
+def photo_path(photo_dir, image_ref):
+    """The saved photo for an image_ref, or None if it is missing or not ours."""
+    if not isinstance(image_ref, str) or not _REF.fullmatch(image_ref):
+        return None
+    path = Path(photo_dir) / image_ref
+    return path if path.is_file() else None
+
+
+def thumbnail_data_uri(photo_dir, image_ref, side=THUMB_SIDE):
+    """A small inline JPEG (data URI) for tables, or None when no photo was kept."""
+    path = photo_path(photo_dir, image_ref)
+    if path is None:
+        return None
+    try:
+        with Image.open(path) as image:
+            thumb = image.convert("RGB")
+            thumb.thumbnail((side, side))
+            buffer = io.BytesIO()
+            thumb.save(buffer, format="JPEG", quality=80)
+    except OSError:
+        return None
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def parse_location(latitude, longitude):
+    """Validate optional, user-supplied coordinates. Returns (lat, lon) or (None, None)."""
+    if latitude is None and longitude is None:
+        return None, None
+    if latitude is None or longitude is None:
+        raise ValueError("Enter both latitude and longitude, or leave both empty.")
+    latitude, longitude = float(latitude), float(longitude)
+    if not -90 <= latitude <= 90:
+        raise ValueError("Latitude must be between -90 and 90.")
+    if not -180 <= longitude <= 180:
+        raise ValueError("Longitude must be between -180 and 180.")
+    return latitude, longitude
