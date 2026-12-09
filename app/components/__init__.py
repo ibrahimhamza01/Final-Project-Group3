@@ -13,13 +13,18 @@ GROUP_ICONS = {"Bird": "🐦", "Mammal": "🦊", "Reptile": "🐢", "Amphibian":
 GROUP_ORDER = ("Bird", "Mammal", "Reptile", "Amphibian")
 
 # Status is always shown as icon + word, never by color alone.
-STATUS_LABELS = {"VERIFIED": "✅ Verified", "NEEDS_REVIEW": "🕒 Needs review",
+STATUS_LABELS = {"VERIFIED": "✅ Verified", "NEEDS_REVIEW": "🕒 Pending verification",
                  "REJECTED": "❌ Rejected"}
 OUTCOME_LABELS = {"FIRST_DISCOVERY": "New species discovered", "NEW_ENCOUNTER": "New encounter",
                   "SAME_ENCOUNTER": "Same encounter", "DAILY_LIMIT_REACHED": "Daily limit reached",
-                  "PENDING_REVIEW": "Pending review", "REJECTED": "Rejected",
+                  "PENDING_REVIEW": "Pending verification", "REJECTED": "Rejected",
                   "DUPLICATE_REQUEST": "Already recorded",
                   "NO_XP": "No XP (repeat encounter or daily limit)"}
+REVIEW_LABELS = {"APPROVE": "Approved suggestion", "CORRECT_AND_APPROVE": "Corrected and approved",
+                 "REJECT_UNSUPPORTED": "Unsupported species", "REJECT_INVALID": "Invalid or unidentifiable"}
+DISCOVERY_SOURCE_LABELS = {"upload": "Uploaded photograph", "camera": "Live camera capture",
+                           None: "Source not recorded"}
+MODEL_ACCEPTED_LABEL = "Model accepted"
 
 _CSS = """
 <style>
@@ -49,9 +54,9 @@ def page_header(title: str, subtitle: str = ""):
                 unsafe_allow_html=True)
 
 
-def status_badge(status: str) -> str:
+def status_badge(status: str, *, model_accepted: bool = False) -> str:
     """HTML pill with an icon and a word, for st.markdown(..., unsafe_allow_html=True)."""
-    label = STATUS_LABELS.get(status, status)
+    label = MODEL_ACCEPTED_LABEL if model_accepted else STATUS_LABELS.get(status, status)
     return f"<span class='wq-pill wq-{escape(status)}'>{escape(label)}</span>"
 
 
@@ -68,6 +73,12 @@ def xp_text(outcome: dict) -> str:
 
 def pct(value) -> str:
     return "—" if value is None else f"{value * 100:.0f}%"
+
+
+def confidence_text(value) -> str:
+    if 0 < value < 0.0001:
+        return "<0.01%"
+    return f"{value:.2%}"
 
 
 def nice_time(text) -> str:

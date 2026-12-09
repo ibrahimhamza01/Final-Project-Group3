@@ -18,6 +18,7 @@ Formal results must not be used for tuning, retraining, or threshold selection.
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import signal
@@ -35,7 +36,7 @@ from wildquest.evaluation.final_reporting import (  # noqa: E402
 )
 from wildquest.evaluation.final_runner import (  # noqa: E402
     DEFAULT_CONFIG_PATH, FAILURE_FIELDS, HELD_OUT_SPLITS, MANIFEST_SPLITS, PIPELINE_FIELDS,
-    SPLIT_LABELS, SYNTHETIC_SPLIT, FinalEvaluationConfig, FinalEvaluationError, HeldOutAccessError,
+    SPLIT_LABELS, SYNTHETIC_SPLIT, V2_MODES, FinalEvaluationConfig, FinalEvaluationError, HeldOutAccessError,
     ImageIntegrityError, Sample, authorize_split, build_metadata, checked_output_path,
     create_run_directory, load_class_mapping, load_split_samples, prediction_output, read_verified_manifest,
     sha256_file, synthetic_predictions, verified_image_bytes, verify_frozen_protocol, verify_images,
@@ -64,8 +65,8 @@ def parse_args(argv=None):
     parser.add_argument("--confirm-held-out", metavar="SPLIT",
                         help="required for test/dmv_test; must repeat the split name")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
-    parser.add_argument("--mode", choices=("classifier", "pipeline"), default=None,
-                        help="standalone classifier or legacy detector + crop classifier")
+    parser.add_argument("--mode", choices=("classifier", "pipeline", *V2_MODES), default=None,
+                        help="legacy mode or production V2 mode (use the corresponding V2 config)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--from-predictions", type=Path, metavar="CSV",
                         help="score an existing predictions.csv instead of running a model")
@@ -93,18 +94,25 @@ def parse_args(argv=None):
 
 
 def _progress(done, total):
+    if done % 25 and done != total:
+        return
     print(f"\r{done:,}/{total:,} images", end="" if done < total else "\n",
           file=sys.stderr, flush=True)
 
 
 def run(args) -> Path:
-    config = FinalEvaluationConfig.load(args.config)
+    for path in (args.config, args.from_predictions, args.failures, args.training_history):
+        _check_auxiliary_input(path)
+    config_bytes = args.config.read_bytes()
+    config = FinalEvaluationConfig.from_dict(json.loads(config_bytes))
+    configured_mode = config.mode
     overrides = {name: getattr(args, name) for name in (*OVERRIDABLE, "mode")
                  if getattr(args, name) is not None}
     config = config.with_overrides(**overrides)
     split = args.split
     origin = "synthetic" if args.synthetic_demo else "imported" if args.from_predictions else "dataset"
     report_only = origin != "dataset"
+    v2 = config.mode in V2_MODES
 
     # Reject missing confirmation, an unfrozen protocol or CLI changes before loading any artifacts.
     if split in HELD_OUT_SPLITS and not report_only:
@@ -112,14 +120,26 @@ def run(args) -> Path:
                         checkpoint_sha256=config.checkpoint_sha256, cli_overrides=overrides)
         if args.limit is not None:
             raise HeldOutAccessError("--limit is not allowed for held-out evaluation")
+        if v2 and ("output_root" in overrides or config.output_root != "outputs/final_evaluation"):
+            raise HeldOutAccessError("Formal V2 runs use the canonical output root and unique run IDs")
+    if v2 and (args.from_predictions or configured_mode != config.mode
+               or set(overrides) - {"mode", "run_id", "output_root"}):
+        raise FinalEvaluationError("V2 uses its versioned configuration and complete evidence export")
+    if v2 and not report_only:
+        from wildquest.evaluation.final_v2 import load_production_settings
+
+        load_production_settings(config)
     if args.limit is not None and (args.limit < 1 or report_only):
         raise FinalEvaluationError("--limit requires a positive validation subset size")
     checkpoint_path = config.resolve(config.checkpoint) if not report_only else None
+    if checkpoint_path is not None:
+        for path in (checkpoint_path, config.resolve(config.manifest), config.resolve(config.class_mapping)):
+            _check_auxiliary_input(path)
     checkpoint_sha = sha256_file(checkpoint_path) if checkpoint_path else None
     authorization = authorize_split(split, config, confirmation=args.confirm_held_out,
                                     checkpoint_sha256=checkpoint_sha, cli_overrides=overrides,
                                     report_only=report_only)
-    if args.synthetic_demo and config.mode != "classifier":
+    if args.synthetic_demo and config.mode != "classifier" and not v2:
         raise FinalEvaluationError("The synthetic demo generates standalone classifier predictions")
     if args.from_predictions:
         imported = load_records(args.from_predictions, expected_split=split)
@@ -129,15 +149,20 @@ def run(args) -> Path:
     output_root = checked_output_path(config.resolve(config.output_root), root=ROOT)
     run_dir = create_run_directory(output_root, authorization.run_id, split)
     write_run_state(run_dir, "running")
+    (run_dir / "RUN_INCOMPLETE.txt").write_text("Evaluation has no terminal status yet.\n")
     print(f"{SPLIT_LABELS[split]} evaluation -> {run_dir}", file=sys.stderr)
-    source = (str(args.from_predictions.resolve()) if args.from_predictions else
-              "synthetic_predictions()" if args.synthetic_demo else "manifest")
+    source = "manifest"
+    if args.from_predictions:
+        source = str(args.from_predictions.resolve())
+    elif args.synthetic_demo:
+        source = "synthetic_v2()" if v2 else "synthetic_predictions()"
     context = {
         "authorization": authorization, "config": config,
         "mode": config.mode,
         "counts": {"selected": None, "attempted": 0, "evaluated": 0, "failed": 0},
         "checkpoint_path": checkpoint_path, "checkpoint_sha256": checkpoint_sha,
         "predictions_source": source,
+        "config_file_sha256": hashlib.sha256(config_bytes).hexdigest(),
     }
     try:
         _evaluate(args, origin, run_dir, context)
@@ -165,8 +190,17 @@ def run(args) -> Path:
     return run_dir
 
 
+def _check_auxiliary_input(path):
+    if path is None:
+        return
+    resolved = Path(path).resolve()
+    images = ROOT / "data/raw/images"
+    if any(resolved.is_relative_to(images / split) for split in HELD_OUT_SPLITS):
+        raise HeldOutAccessError("Auxiliary inputs cannot point to held-out image files")
+
+
 def _finish(run_dir, origin, context, status, reason=None):
-    outputs = sorted({p.name for p in run_dir.iterdir()} |
+    outputs = sorted({p.name for p in run_dir.iterdir() if p.name != "RUN_INCOMPLETE.txt"} |
                      {"run_status.json", "evaluation_metadata.json"})
     metadata = build_metadata(**context)
     population = {
@@ -179,10 +213,16 @@ def _finish(run_dir, origin, context, status, reason=None):
                                    and context["authorization"].held_out
                                    and context["authorization"].protocol_verified),
                     population_provenance=population[origin])
+    if context["mode"] in V2_MODES and status == "completed":
+        metadata["artifact_sha256"] = {
+            name: sha256_file(run_dir / name) for name in outputs
+            if name not in {"run_status.json", "evaluation_metadata.json"}
+        }
     path = run_dir / "evaluation_metadata.json"
     if status == "completed" or not path.exists():
         write_json(path, metadata)
     write_run_state(run_dir, status, reason=reason, outputs=outputs)
+    (run_dir / "RUN_INCOMPLETE.txt").unlink(missing_ok=True)
 
 
 def _write_inventory(run_dir, samples):
@@ -204,7 +244,9 @@ def _evaluate(args, origin, run_dir, context):
     config, authorization = context["config"], context["authorization"]
     split, mode = authorization.split, context["mode"]
     pipeline_records = example_image = None
-    if origin == "synthetic":
+    if mode in V2_MODES:
+        samples = _evaluate_v2(args, origin, run_dir, context)
+    elif origin == "synthetic":
         rows, failures = synthetic_predictions(seed=config.seed)
         write_prediction_files(run_dir, rows, failures, split)
     elif origin == "imported":
@@ -244,6 +286,7 @@ def _evaluate(args, origin, run_dir, context):
             checkpoint = torch.load(context["checkpoint_path"], map_location="cpu", weights_only=True)
             training = check_checkpoint_metadata(checkpoint, mapping, manifest_sha)
             del checkpoint
+            _check_auxiliary_input(config.pipeline.detector_bundle)
             detector_info = inspect_megadetector(config.pipeline)
         protocol = scientific_protocol(config, context["checkpoint_sha256"], manifest_sha,
                                        mapping_sha, device, detector_info)
@@ -294,14 +337,18 @@ def _evaluate(args, origin, run_dir, context):
                     return image.convert("RGB")
 
     failures = load_failures(run_dir / "failed_samples.csv", expected_split=split)
-    if origin != "dataset":
+    if origin != "dataset" and mode not in V2_MODES:
         samples = _outcome_inventory(run_dir, split, failures)
         _write_inventory(run_dir, samples)
     report = compute_split_report(
         run_dir / "predictions.csv", split=split, failures=failures, mode=mode, inventory=samples,
         review_threshold=config.review_threshold, high_confidence=config.high_confidence,
-        bootstrap_resamples=config.bootstrap_resamples, seed=config.seed,
+        bootstrap_resamples=0 if mode in V2_MODES else config.bootstrap_resamples, seed=config.seed,
         pipeline_records=pipeline_records, origin=origin)
+    if mode in V2_MODES:
+        from wildquest.evaluation.final_v2_reporting import add_v2_report
+
+        add_v2_report(run_dir, report, samples, config, figures=not args.no_figures)
     counts = report["summary"]["counts"]
     counts["selected"] = len(samples)
     context["counts"] = counts
@@ -317,6 +364,38 @@ def _evaluate(args, origin, run_dir, context):
         reason = "The detector returned no qualifying detections on every attempted image."
     _finish(run_dir, origin, context, status, reason)
     _print_summary(report["summary"], run_dir)
+
+
+def _evaluate_v2(args, origin, run_dir, context):
+    from wildquest.evaluation.final_runner import resolve_device
+    from wildquest.evaluation.final_v2 import run_v2_dataset
+
+    config, authorization = context["config"], context["authorization"]
+    if origin == "synthetic":
+        from wildquest.evaluation.final_v2_fixtures import synthetic_v2
+
+        samples, pipeline, read_image = synthetic_v2(config)
+        _write_inventory(run_dir, samples)
+        context["counts"]["selected"] = len(samples)
+        from wildquest.evaluation.final_v2 import write_attempts
+
+        write_attempts(run_dir, samples, pipeline, V2_MODES[config.mode], read_image, context["counts"])
+        return samples
+
+    manifest_path = config.resolve(config.manifest)
+    verified_manifest = read_verified_manifest(manifest_path)
+    samples = load_split_samples(manifest_path, authorization.split, authorization, limit=args.limit,
+                                 verified_manifest=verified_manifest)
+    samples.sort(key=lambda sample: (sample.true_class_id, sample.photo_id))
+    if authorization.split == "val" and args.limit is None and len(samples) != 2500:
+        raise FinalEvaluationError("Full validation requires exactly 2,500 samples")
+    _write_inventory(run_dir, samples)
+    context["counts"]["selected"] = len(samples)
+    mapping_path = config.resolve(config.class_mapping)
+    context.update(manifest_path=manifest_path, manifest_sha256=verified_manifest[1],
+                   mapping=load_class_mapping(mapping_path), mapping_sha256=sha256_file(mapping_path))
+    run_v2_dataset(config, run_dir, context, samples, resolve_device(config.device), _progress)
+    return samples
 
 
 def _record_batch(append, counts):

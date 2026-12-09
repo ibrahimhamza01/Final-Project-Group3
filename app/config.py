@@ -13,7 +13,7 @@ Runtime files (databases, saved photos, the local profile) default to
 import argparse
 import json
 import os
-import sys
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -29,31 +29,26 @@ ENV_PREFIX = "WILDQUEST_"
 @dataclass(frozen=True)
 class AppConfig:
     mode: str = "real"
-    checkpoint: Path = REPO_ROOT / "outputs/baselines/efficientnet_b0_v1/best.pt"
-    detector_bundle: Path = REPO_ROOT / "outputs/detection/models/sparrow-zoo-0.33.0/MDV6-yolov10-e"
+    checkpoint: Path | None = None
+    detector_bundle: Path | None = None
     detector_device: str = "cpu"
     classifier_device: str = "cpu"
-    detector_threshold: float = 0.20
     gamification_config: Path = REPO_ROOT / "Code/configs/gamification.json"
     data_dir: Path = REPO_ROOT / "outputs/app"
 
     def __post_init__(self):
         if self.mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, got {self.mode!r}")
-        if not 0.0 <= self.detector_threshold <= 1.0:
-            raise ValueError("detector_threshold must be between 0 and 1")
+        for field in ("classifier_device", "detector_device"):
+            value = getattr(self, field)
+            if not re.fullmatch(r"cpu|cuda(?::(?:0|[1-9][0-9]*))?", value):
+                raise ValueError(f"{field} must be cpu, cuda, or cuda:N")
+            if value == "cuda":
+                object.__setattr__(self, field, "cuda:0")
 
     @property
     def is_mock(self) -> bool:
         return self.mode == "mock"
-
-    @property
-    def inference_provenance(self) -> dict:
-        if self.is_mock:
-            return {"provider": "mock"}
-        return {"provider": "megadetector-v6+efficientnet-b0", "checkpoint": str(self.checkpoint),
-                "detector_bundle": str(self.detector_bundle), "detector_device": self.detector_device,
-                "classifier_device": self.classifier_device, "detector_threshold": self.detector_threshold}
 
     @property
     def db_path(self) -> Path:
@@ -71,7 +66,7 @@ class AppConfig:
 
 _FIELDS = {
     "mode": str, "checkpoint": Path, "detector_bundle": Path, "detector_device": str,
-    "classifier_device": str, "detector_threshold": float, "gamification_config": Path,
+    "classifier_device": str, "gamification_config": Path,
     "data_dir": Path,
 }
 

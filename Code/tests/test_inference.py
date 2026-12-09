@@ -26,7 +26,6 @@ from wildquest.inference import (
     classifier as adapter,
 )
 
-ADAPTER = "wildquest.inference.classifier"
 CLI = CODE / "scripts/predict_image.py"
 cli_spec = importlib.util.spec_from_file_location("predict_image", CLI)
 predict_cli = importlib.util.module_from_spec(cli_spec)
@@ -60,14 +59,14 @@ class InferenceTests(unittest.TestCase):
             "config": {"seed": 42},
         }
         self.model = TinyClassifier()
-        build_model = patch(f"{ADAPTER}.build_model", return_value=self.model)
+        build_model = patch("wildquest.classifier.model.build_model", return_value=self.model)
         self.build_model = build_model.start()
         self.addCleanup(build_model.stop)
 
     def test_cpu_prediction_uses_checkpoint_once_and_returns_ranked_species(self):
         torch.save(self.metadata, self.path)
         crop = Image.new("RGB", (40, 25), color=(30, 90, 120))
-        with patch(f"{ADAPTER}.torch.load", wraps=torch.load) as load:
+        with patch("torch.load", wraps=torch.load) as load:
             classifier = EfficientNetClassifier(self.path, device="cpu")
             result = classifier.predict(crop)
             self.assertEqual(classifier.predict(crop), result)
@@ -92,7 +91,7 @@ class InferenceTests(unittest.TestCase):
     def test_prediction_uses_the_validation_transform(self):
         torch.save(self.metadata, self.path)
         crop = Image.linear_gradient("L").resize((350, 247)).convert("RGB")
-        with patch(f"{ADAPTER}.image_transforms", wraps=image_transforms) as transforms:
+        with patch("wildquest.classifier.dataset.image_transforms", wraps=image_transforms) as transforms:
             classifier = EfficientNetClassifier(self.path)
             classifier.predict(crop)
 
@@ -193,22 +192,22 @@ class InferenceTests(unittest.TestCase):
             EfficientNetClassifier(self.path, device="meta")
 
     def test_rejects_unavailable_cuda(self):
-        with patch(f"{ADAPTER}.torch.cuda.is_available", return_value=False):
+        with patch("torch.cuda.is_available", return_value=False):
             with self.assertRaisesRegex(RuntimeError, "CUDA device cuda is unavailable"):
                 EfficientNetClassifier(self.path, device="cuda")
 
     def test_rejects_cuda_index_outside_device_count(self):
         with (
-            patch(f"{ADAPTER}.torch.cuda.is_available", return_value=True),
-            patch(f"{ADAPTER}.torch.cuda.device_count", return_value=1),
+            patch("torch.cuda.is_available", return_value=True),
+            patch("torch.cuda.device_count", return_value=1),
         ):
             with self.assertRaisesRegex(RuntimeError, "CUDA device cuda:1.*index is out of range"):
                 EfficientNetClassifier(self.path, device="cuda:1")
 
     def test_resolves_unindexed_cuda_to_current_gpu(self):
         with (
-            patch(f"{ADAPTER}.torch.cuda.is_available", return_value=True),
-            patch(f"{ADAPTER}.torch.cuda.current_device", return_value=1),
+            patch("torch.cuda.is_available", return_value=True),
+            patch("torch.cuda.current_device", return_value=1),
         ):
             self.assertEqual(adapter._resolve_device("cuda"), torch.device("cuda:1"))
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import json
 import re
 from collections import Counter, defaultdict
 from itertools import combinations
@@ -17,20 +16,10 @@ from wildquest.evaluation.improvement import partition
 from wildquest.evaluation.pipeline_validation import (
     oriented_image, supervised_image_bytes, supervised_selection, verified_image_bytes,
 )
-from wildquest.inference.classifier import _species_from_mapping
+from wildquest.inference.model_artifacts import MANIFEST_SHA256, MAPPING_SHA256, frozen_species
 
-MANIFEST_SHA256 = "077add77be30fd2766e3b955b04eec3b2c7dd5f737adba50cd7b8b1474e2d9e9"
-MAPPING_SHA256 = "61af9ba52a7947a55139b8b0791577b35bb22e3319896a121f1396351cb0f42a"
 SPLIT_COUNTS = {"train": 18750, "val": 2500, "test": 2500, "dmv_test": 1250}
 PARTITION_COUNTS = {"development": 1284, "comparison": 1216}
-
-
-def frozen_species(configs):
-    mapping = configs / "class_mapping.json"
-    contents = mapping.read_bytes()
-    if hashlib.sha256(contents).hexdigest() != MAPPING_SHA256:
-        raise ValueError("Frozen class mapping differs from the approved revision")
-    return _species_from_mapping(json.loads(contents), str(mapping))
 
 
 def load_frozen_splits(repo_root: Path, *, val_partition="development"):

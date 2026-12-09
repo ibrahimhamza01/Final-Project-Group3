@@ -6,6 +6,7 @@ Run from the repository root:
 """
 
 import sys
+from threading import Lock
 from pathlib import Path
 
 import streamlit as st
@@ -14,29 +15,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.components import inject_css  # noqa: E402
 from app.config import load_config, local_user_id  # noqa: E402
-from app.mock_data import SCENARIOS, MockInferenceProvider  # noqa: E402
-from app.providers.inference import RealInferenceProvider, build_real_pipeline  # noqa: E402
+from app.identification_store import IdentificationStore  # noqa: E402
+from app.mock_data import SCENARIOS  # noqa: E402
+from app.providers.inference import (  # noqa: E402
+    DetectorResource, V2InferenceProvider, load_app_classifier,
+)
 from app.providers.observations import ObservationProvider, StorageError  # noqa: E402
-from app.views import collection, history, identify, profile  # noqa: E402
+from app.views import collection, history, identify, profile, review  # noqa: E402
 
-PAGES = ("Identify", "Collection", "History", "Profile")
-PAGE_ICONS = {"Identify": "🔍", "Collection": "📖", "History": "🗒️", "Profile": "🧭"}
+PAGES = ("Photo Identification", "Wildlife Discovery", "Review", "Collection", "History", "Profile")
+PAGE_ICONS = {"Photo Identification": "🔍", "Wildlife Discovery": "📷",
+              "Review": "☑️", "Collection": "📖", "History": "🗒️", "Profile": "🧭"}
 AUTO = "Automatic (based on photo)"
 SCENARIO_LABELS = {"single": "One animal", "multiple": "Several animals",
                    "uncertain": "Uncertain prediction", "no_animal": "No animal found",
                    "error": "Service error"}
 
 
-@st.cache_resource(show_spinner="Loading MegaDetector and the species classifier…")
-def get_pipeline(_config, cache_key):
-    """Loaded once per configuration (cache_key), not on every Streamlit rerun."""
-    return build_real_pipeline(_config)
+@st.cache_resource(show_spinner=False)
+def get_classifier(settings):
+    return load_app_classifier(settings), Lock()
 
 
-def get_inference(config):
-    if config.is_mock:
-        return MockInferenceProvider()
-    return RealInferenceProvider(get_pipeline(config, repr(config)))
+@st.cache_resource(show_spinner=False)
+def get_detector_resource():
+    return DetectorResource()
+
+
+def get_inference(provenance):
+    return V2InferenceProvider(provenance, get_classifier, get_detector_resource)
 
 
 def sidebar(observations, config):
@@ -58,14 +65,18 @@ def sidebar(observations, config):
         if choice != AUTO:
             scenario = next(s for s, label in SCENARIO_LABELS.items() if label == choice)
     st.sidebar.caption(("🧪 Demo mode (mock predictions)" if config.is_mock
-                        else "Real mode · MegaDetector + EfficientNet-B0"))
+                        else "Real mode · ConvNeXt-Small 384"))
     return page, scenario
 
 
 def main():
     st.set_page_config(page_title="WildQuest", page_icon="🦝", layout="wide")
     inject_css()
-    config = load_config(sys.argv[1:])
+    try:
+        config = load_config(sys.argv[1:])
+    except ValueError as exc:
+        st.error(str(exc))
+        return
     try:
         user_id = local_user_id(config)
     except OSError as exc:
@@ -75,12 +86,16 @@ def main():
     observations = ObservationProvider(config.db_path, config.gamification_config, user_id,
                                        is_mock=config.is_mock)
     try:
+        IdentificationStore(observations)  # Check journal mode before rendering its contents.
         page, scenario = sidebar(observations, config)
         if config.is_mock:
             st.info("🧪 **Demo mode.** Predictions on this screen are mock data, not real "
                     "model output. Demo observations are saved to a separate demo database.")
-        if page == "Identify":
-            identify.render(config, observations, scenario, get_inference)
+        if page in PAGES[:2]:
+            identify.render(config, observations, scenario, get_inference,
+                            discovery=page == "Wildlife Discovery")
+        elif page == "Review":
+            review.render(config, observations)
         elif page == "Collection":
             collection.render(observations)
         elif page == "History":

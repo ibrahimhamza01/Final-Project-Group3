@@ -23,8 +23,7 @@ can replace the mock without changing the UI:
     }
 
 `parse_prediction` validates that dict and turns it into objects the UI renders.
-Whether an observation needs review is decided by the observation service, using the
-threshold in Code/configs/gamification.json, never by this module.
+V2 evidence keeps confidence decisions separate from journal verification.
 """
 
 from dataclasses import dataclass
@@ -186,3 +185,15 @@ def associate_outcomes(result: PredictionResult, outcomes) -> dict:
             observation_ids.add(obs_id)
         matched[animal_id] = outcome
     return matched
+
+
+def evidence_guesses(evidence, scope):
+    """Validate photo-level and localized evidence without inventing geometry."""
+    if evidence.get("scope") != scope:
+        raise ResponseError(f"Expected {scope} evidence")
+    if evidence.get("identification_status") not in ("suggested", "abstained"):
+        raise ResponseError("Evidence needs a confidence decision")
+    top3 = evidence["classification"]["top3"]
+    if len(top3) != TOP_K:
+        raise ResponseError("Evidence needs three ranked suggestions")
+    return tuple(_guess(item, "suggestion") for item in top3)

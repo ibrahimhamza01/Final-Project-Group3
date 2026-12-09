@@ -42,7 +42,7 @@ For CPU-only testing in an existing CUDA build when GPU visibility is unavailabl
 | Artifact | Retrieval and storage |
 |---|---|
 | Frozen dataset | Use the team's existing course AWS access and AWS CLI v2. The downloader uses the configured team S3 prefix in `Code/scripts/get_dataset.py`. The download and `--verify-only` options both check images from every split. Use them only for separately authorized whole-dataset provisioning or verification. Development uses approved train/validation data or synthetic fixtures. [Dataset instructions](../README.md#dataset-and-reproducibility) |
-| Classifier checkpoint | Request the approved `best.pt` from the team and place it at `outputs/baselines/efficientnet_b0_v1/best.pt` or pass its local path. [App artifact guide](app_setup.md#2-get-the-two-model-files-real-mode-only) |
+| Classifier checkpoint | Request the approved ConvNeXt `best.pt` and `provenance.json` from the team. The production config uses `outputs/classifier_experiments/convnext_small_384_v1/`. Keep EfficientNet checkpoints for the legacy configurations. [App artifact guide](app_setup.md#model-artifacts) |
 | Detector bundle | Use SPARROW Model Zoo release 0.33.0's `MDV6-yolov10-e` archive and the checksum and extraction instructions in the detector guide. [Detector setup](animal_detection.md#set-up-the-isolated-cpu-environment) |
 | Training run | Keep the exact configuration, seed, code revision, `history.csv`, and validation-selected EfficientNet-B0 checkpoint under `outputs/`. [Training and checkpoint selection](../src/wildquest/classifier/README.md) |
 | CV and final evaluation | Keep run metadata, resolved configuration, selected sample inventory, predictions, failure records, and metric summaries under the relevant ignored output directory. Keep General and DMV results separate. [CV validation](cv_pipeline_validation.md) · [Final evaluation](final_evaluation.md) |
@@ -65,11 +65,7 @@ Credential detection checks common filenames and selected signatures in text fil
 
 CI runs the complete suite with synthetic fixtures, mock providers, generated temporary images, and temporary databases. Setup installs packages before tests. The checks and suite themselves require no credentials, downloaded datasets, checkpoint files, or external inference services.
 
-The selected V2 backend uses the same pinned dependencies. Real standalone
-identification requires the local C1 checkpoint. Real adaptive localization
-requires the original checkpoint and the unpacked MegaDetector V6 bundle.
-The live validation runner also needs the frozen validation images and the
-historical CV validation outputs. [Selected V2 artifacts and provenance](cv_pipeline_improvement.md#artifact-integrity)
+The selected V2 backend uses the same pinned dependencies. Both app modes use the approved ConvNeXt-Small 384 checkpoint and its provenance. Adaptive localization also requires the unpacked MegaDetector V6 bundle. The environment checker reports presence of the selected production artifacts. The production loaders check their content hashes. The Stage 4 benchmark runs both selected modes directly on the frozen validation split. [Selected V2 artifacts and provenance](cv_pipeline_improvement.md#v2-runtime) · [Validation reproduction](stage4_readiness.md#fresh-validation-and-parity)
 
 ### Optional detector experiment
 

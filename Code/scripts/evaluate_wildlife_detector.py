@@ -17,7 +17,7 @@ from wildquest.evaluation.cv_validation_reports import align, dump, examples, re
 from wildquest.evaluation.improvement import FULL, HISTORICAL, PADDED, historical_records
 from wildquest.evaluation.pipeline_validation import Experiment, attempt_photo, sha256, validation_selection
 from wildquest.inference.adaptive import AdaptivePipeline, AdaptivePolicy
-from wildquest.inference.classifier import EfficientNetClassifier
+from wildquest.inference.v2 import load_v2_classifier
 
 
 def main():
@@ -42,7 +42,7 @@ def main():
     sync = (lambda: torch.cuda.synchronize(device)) if cuda else (lambda: None)
     started = perf_counter()
     detector = make_detector(settings, device)
-    classifier = EfficientNetClassifier(ROOT / config["checkpoint"], device=device)
+    classifier = load_v2_classifier(config, device=device)
     sync()
     setup = perf_counter() - started
     if settings["kind"] == "grounding_dino":

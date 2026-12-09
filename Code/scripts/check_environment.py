@@ -33,11 +33,8 @@ MANDATORY_PACKAGES: tuple[tuple[str, str], ...] = (
     ("streamlit.testing.v1", "streamlit"),
 )
 
-DEFAULT_CHECKPOINT_CANDIDATES: tuple[str, ...] = (
-    "outputs/baselines/efficientnet_b0_v1/best.pt",
-    "outputs/efficientnet_b0/best.pt",
-)
-DEFAULT_DETECTOR_BUNDLE = "outputs/detection/models/sparrow-zoo-0.33.0/MDV6-yolov10-e"
+DEFAULT_CHECKPOINT = "outputs/classifier_experiments/convnext_small_384_v1/best.pt"
+DEFAULT_DETECTOR_BUNDLE = "outputs/detection/model-zoo-0.33.0.ciHmFu/MDV6-yolov10-e"
 DEFAULT_DATA_DIR = "data/raw/images"
 
 
@@ -247,13 +244,8 @@ def collect_environment_report(
         "train_config": train_cfg.is_file(),
     }
 
-    if checkpoint_path is not None:
-        ckpt_candidates = [_resolve_path(repo_root, checkpoint_path)]
-    else:
-        ckpt_candidates = [
-            _resolve_path(repo_root, p) for p in DEFAULT_CHECKPOINT_CANDIDATES
-        ]
-    found_checkpoint = next((str(p) for p in ckpt_candidates if p.is_file()), None)
+    checkpoint = _resolve_path(repo_root, checkpoint_path or DEFAULT_CHECKPOINT)
+    found_checkpoint = str(checkpoint) if checkpoint.is_file() else None
 
     bundle_dir = _resolve_path(
         repo_root, model_bundle_path or DEFAULT_DETECTOR_BUNDLE
@@ -326,7 +318,7 @@ def collect_environment_report(
             "classifier_checkpoint": {
                 "available": found_checkpoint is not None,
                 "path": found_checkpoint,
-                "checked": [str(p) for p in ckpt_candidates],
+                "checked": [str(checkpoint)],
             },
             "detector_bundle": {
                 "available": bundle_ready,

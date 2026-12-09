@@ -1,10 +1,12 @@
 """XP and encounter-deduplication tests (issue #12) using synthetic observation events."""
 
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,7 +15,7 @@ sys.path.insert(0, str(CODE / "src"))
 from wildquest.gamification import (DEFAULT_CONFIG_PATH, GamificationConfig,  # noqa: E402
                                     ObservationService, haversine_m)
 from wildquest.observations import (ObservationError, RequestConflictError,  # noqa: E402
-                                    Status, XPOutcome, load_species_names)
+                                    ReviewDecision, Status, XPOutcome, load_species_names)
 
 START = datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)
 NAMES = load_species_names()
@@ -181,7 +183,7 @@ class ZeroFirstDiscoveryXPTests(ServiceTestCase):
     def test_pending_and_rejected_observations_do_not_count_as_discovery(self):
         self.record("pending", confidence=0.4)
         rejected = self.record("rejected", confidence=0.4)
-        self.service.review(rejected.observation.id, approve=False)
+        self.service.review(rejected.observation.id, ReviewDecision.REJECT_INVALID, reviewer_id="ege", reason="Invalid photo")
         self.assertEqual(self.service.collection("ege")["discovered"], 0)
 
         first = self.record("verified")
@@ -190,19 +192,19 @@ class ZeroFirstDiscoveryXPTests(ServiceTestCase):
 
     def test_approval_can_discover_a_species_and_award_later_encounter_xp(self):
         pending = self.record("first", confidence=0.4)
-        approved = self.service.review(pending.observation.id, approve=True)
+        approved = self.service.review(pending.observation.id, ReviewDecision.APPROVE, reviewer_id="ege")
         self.assertEqual(approved.observation.status, Status.VERIFIED)
         self.assertEqual((approved.outcome, approved.xp_awarded, approved.new_species),
                          (XPOutcome.FIRST_DISCOVERY, 0, True))
         self.assertEqual(self.service.collection("ege")["discovered"], 1)
         self.assertEqual(self.service.xp_history("ege"), [])
 
-        retry = self.service.review(pending.observation.id, approve=True)
+        retry = self.service.review(pending.observation.id, ReviewDecision.APPROVE, reviewer_id="ege")
         self.assertEqual((retry.outcome, retry.xp_awarded, retry.new_species),
                          (XPOutcome.DUPLICATE_REQUEST, 0, False))
 
         later = self.record("later", confidence=0.4, hours=7)
-        later_approved = self.service.review(later.observation.id, approve=True)
+        later_approved = self.service.review(later.observation.id, ReviewDecision.APPROVE, reviewer_id="ege")
         self.assertEqual((later_approved.outcome, later_approved.xp_awarded,
                           later_approved.new_species), (XPOutcome.NEW_ENCOUNTER, 15, False))
 
@@ -263,35 +265,172 @@ class ReviewTests(ServiceTestCase):
 
     def test_approval_awards_xp_once(self):
         pending = self.record("a", confidence=0.4, **PARK_A)
-        approved = self.service.review(pending.observation.id, approve=True)
+        approved = self.service.review(pending.observation.id, ReviewDecision.APPROVE, reviewer_id="ege")
         self.assertEqual(approved.observation.status, Status.VERIFIED)
         self.assertIsNotNone(approved.observation.reviewed_at)
         self.assertEqual(approved.outcome, XPOutcome.FIRST_DISCOVERY)
         self.assertEqual(approved.total_xp, 100)
-        again = self.service.review(pending.observation.id, approve=True)
+        again = self.service.review(pending.observation.id, ReviewDecision.APPROVE, reviewer_id="ege")
         self.assertEqual((again.outcome, again.xp_awarded, again.total_xp),
                          (XPOutcome.DUPLICATE_REQUEST, 0, 100))
 
     def test_approval_still_applies_encounter_rules(self):
         self.record("a", **PARK_A)
         pending = self.record("b", hours=1, confidence=0.4, **PARK_A)
-        approved = self.service.review(pending.observation.id, approve=True)
+        approved = self.service.review(pending.observation.id, ReviewDecision.APPROVE, reviewer_id="ege")
         self.assertEqual(approved.outcome, XPOutcome.SAME_ENCOUNTER)
         self.assertEqual(self.service.total_xp("ege"), 100)
 
     def test_rejection_and_reversal(self):
         pending = self.record("a", confidence=0.4)
-        rejected = self.service.review(pending.observation.id, approve=False)
+        rejected = self.service.review(pending.observation.id, ReviewDecision.REJECT_INVALID, reviewer_id="ege", reason="Invalid photo")
         self.assertEqual(rejected.observation.status, Status.REJECTED)
         self.assertEqual(rejected.outcome, XPOutcome.REJECTED)
         with self.assertRaisesRegex(ObservationError, "already REJECTED"):
-            self.service.review(pending.observation.id, approve=True)
+            self.service.review(pending.observation.id, ReviewDecision.APPROVE, reviewer_id="ege")
         self.assertEqual(self.service.total_xp("ege"), 0)
 
     def test_auto_verified_cannot_be_rejected(self):
         verified = self.record("a")
         with self.assertRaisesRegex(ObservationError, "already VERIFIED"):
-            self.service.review(verified.observation.id, approve=False)
+            self.service.review(verified.observation.id, ReviewDecision.REJECT_INVALID, reviewer_id="ege", reason="Invalid photo")
+
+    def test_correction_keeps_prediction_and_replays_original_request(self):
+        payload = event("corrected", class_id=13, requires_verification=True, **PARK_A)
+        pending = self.service.record(payload).observation
+        self.assertEqual(pending.status, Status.NEEDS_REVIEW)
+        self.assertEqual(self.service.total_xp("ege"), 0)
+        approved = self.service.review(pending.id, ReviewDecision.CORRECT_AND_APPROVE,
+                                       reviewer_id="ege", corrected_class_id=17, reason="Tail markings")
+        after = approved.observation
+        self.assertEqual(after.class_id, 13)
+        self.assertEqual(after.confidence, pending.confidence)
+        self.assertEqual(after.verified_class_id, 17)
+        self.assertEqual(after.verified_species, NAMES[17])
+        self.assertEqual((after.reviewer_id, after.review_reason, after.reviewed_at),
+                         ("ege", "Tail markings", self.clock.now))
+        self.assertEqual((approved.outcome, approved.xp_awarded), (XPOutcome.FIRST_DISCOVERY, 100))
+        replay = self.service.record(payload)
+        self.assertEqual((replay.observation, replay.outcome, replay.xp_awarded),
+                         (after, XPOutcome.DUPLICATE_REQUEST, 0))
+        with self.assertRaises(RequestConflictError):
+            self.service.record(dict(payload, class_id=17))
+        journal = self.service.history("ege")
+        self.assertEqual(journal, [after])
+        species = self.service.collection("ege")["species"]
+        self.assertFalse(species[13]["discovered"])
+        self.assertTrue(species[17]["discovered"])
+        self.assertIsNone(species[17]["best_confidence"])
+        self.assertEqual(self.service.xp_history("ege")[0]["class_id"], 17)
+
+    def test_delayed_corrections_match_final_species_and_use_review_day_cap(self):
+        def correct(request_id, hours):
+            pending = self.record(request_id, hours=hours, class_id=13,
+                                  requires_verification=True, **PARK_A).observation
+            return self.service.review(pending.id, ReviewDecision.CORRECT_AND_APPROVE,
+                                       reviewer_id="ege", corrected_class_id=17, reason="Tail markings")
+
+        first = correct("later capture first approved", hours=1)
+        prior = correct("earlier capture next approved", hours=0)
+        self.assertEqual(prior.outcome, XPOutcome.SAME_ENCOUNTER)
+        self.assertEqual(prior.observation.encounter_id, first.observation.id)
+        suggested = self.record("same photo, original species", hours=0, requires_verification=True).observation
+        approved = self.service.review(suggested.id, ReviewDecision.APPROVE, reviewer_id="ege")
+        self.assertEqual(approved.outcome, XPOutcome.FIRST_DISCOVERY)
+        self.assertNotEqual(approved.observation.encounter_id, first.observation.id)
+        self.clock.now += timedelta(days=2)
+        self.assertEqual([correct(f"distinct-{day}", hours=-day * 24).outcome for day in range(1, 5)],
+                         [XPOutcome.NEW_ENCOUNTER] * 3 + [XPOutcome.DAILY_LIMIT_REACHED])
+        self.assertEqual(self.service.total_xp("ege"), 230)
+        self.assertEqual(self.service.collection("ege")["species"][17]["encounters"], 5)
+        self.clock.now += timedelta(days=1)
+        self.assertEqual(correct("next award day", hours=-120).outcome, XPOutcome.NEW_ENCOUNTER)
+
+    def test_invalid_review_inputs_have_no_side_effects(self):
+        pending = self.record("a", requires_verification=True).observation
+        invalid = [
+            ("missing reviewer", ReviewDecision.APPROVE, {}),
+            ("blank reviewer", ReviewDecision.APPROVE, {"reviewer_id": " "}),
+            ("invalid reviewer", ReviewDecision.APPROVE, {"reviewer_id": 17}),
+            ("invalid characters", ReviewDecision.APPROVE, {"reviewer_id": "eg\x00e"}),
+            ("invalid decision", True, {"reviewer_id": "ege"}),
+            ("reject reason missing", ReviewDecision.REJECT_UNSUPPORTED, {"reviewer_id": "ege"}),
+            ("approve with correction", ReviewDecision.APPROVE, {"reviewer_id": "ege", "corrected_class_id": 1}),
+        ] + [
+            (f"invalid class {value!r}", ReviewDecision.CORRECT_AND_APPROVE,
+             {"reviewer_id": "ege", "corrected_class_id": value, "reason": "test"})
+            for value in (None, True, -1, 13, 25, "2", 2.0)
+        ]
+        for label, decision, kwargs in invalid:
+            with self.subTest(label=label), self.assertRaises(ObservationError):
+                self.service.review(pending.id, decision, **kwargs)
+        from wildquest.observations import ObservationNotFoundError
+
+        with self.assertRaises(ObservationNotFoundError):
+            self.service.review(pending.id, ReviewDecision.APPROVE, reviewer_id="other")
+        self.assertEqual(self.service.get(pending.id), pending)
+        self.assertEqual(self.service.xp_history("ege"), [])
+
+    def test_unsupported_rejection_has_no_species_or_award_and_is_terminal(self):
+        pending = self.record("a", confidence=.97, requires_verification=True).observation
+        def reject(reason):
+            return self.service.review(pending.id, ReviewDecision.REJECT_UNSUPPORTED,
+                                       reviewer_id="ege", reason=reason)
+        result = reject("Species outside the field guide")
+        self.assertEqual(result.observation.status, Status.REJECTED)
+        self.assertIsNone(result.observation.verified_species)
+        self.assertIsNone(result.observation.encounter_id)
+        self.assertEqual(result.observation.review_decision, ReviewDecision.REJECT_UNSUPPORTED)
+        self.assertEqual(reject("Species outside the field guide").outcome, XPOutcome.DUPLICATE_REQUEST)
+        with self.assertRaises(ObservationError):
+            reject("Different reason")
+        with self.assertRaises(ObservationError):
+            self.service.review(pending.id, ReviewDecision.APPROVE, reviewer_id="ege")
+        self.assertEqual(self.service.xp_history("ege"), [])
+        self.assertEqual(self.service.collection("ege")["discovered"], 0)
+
+    def test_late_ledger_failure_rolls_back_review_and_encounter(self):
+        from unittest.mock import patch
+
+        pending = self.record("a", requires_verification=True).observation
+        with patch.object(self.service.store, "insert_award", side_effect=sqlite3.IntegrityError("simulated")):
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.service.review(pending.id, ReviewDecision.APPROVE, reviewer_id="ege")
+        self.assertEqual(self.service.get(pending.id), pending)
+        self.assertEqual(self.service.collection("ege")["discovered"], 0)
+        self.assertEqual(self.service.xp_history("ege"), [])
+        self.assertEqual(self.service.review(pending.id, ReviewDecision.APPROVE, reviewer_id="ege").xp_awarded, 100)
+
+
+class ConcurrentReviewTests(unittest.TestCase):
+    def test_two_connections_can_commit_only_one_review(self):
+        for second_species in (17, 18):
+            with self.subTest(second_species=second_species), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "test.db"
+                clock = Clock()
+                with ObservationService(path, clock=clock) as service:
+                    pending = service.record(event("a", requires_verification=True)).observation
+                barrier = threading.Barrier(2)
+
+                def review(class_id):
+                    with ObservationService(path, clock=clock) as service:
+                        barrier.wait(timeout=10)
+                        try:
+                            return service.review(pending.id, ReviewDecision.CORRECT_AND_APPROVE,
+                                                  reviewer_id="ege", corrected_class_id=class_id,
+                                                  reason="Visible markings")
+                        except ObservationError as exc:
+                            return exc
+
+                with ThreadPoolExecutor(2) as workers:
+                    results = list(workers.map(review, (17, second_species)))
+                outcomes = [result.outcome for result in results if not isinstance(result, ObservationError)]
+                self.assertEqual(outcomes.count(XPOutcome.FIRST_DISCOVERY), 1)
+                self.assertEqual(outcomes.count(XPOutcome.DUPLICATE_REQUEST), int(second_species == 17))
+                with ObservationService(path, clock=clock) as service:
+                    award, = service.xp_history("ege")
+                    reviewed = service.get(pending.id)
+                    self.assertEqual((award["class_id"], award["points"]), (reviewed.verified_class_id, 100))
 
 
 class StrictConfigTests(ServiceTestCase):

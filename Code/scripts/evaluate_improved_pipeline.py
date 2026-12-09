@@ -14,7 +14,7 @@ from time import perf_counter
 import torch
 
 from predict_image import _device
-from predict_image_v2 import DEFAULT_CONFIG, ROOT, load_config, make_detector
+from predict_image_v2 import LEGACY_ADAPTIVE_CONFIG, ROOT, load_config, make_detector
 from wildquest.evaluation.cv_validation_reports import (
     align, configuration_report, distribution, dump, paired_counts, table,
 )
@@ -26,7 +26,7 @@ from wildquest.evaluation.pipeline_validation import (
     Experiment, sha256, validation_selection, verified_image_bytes,
 )
 from wildquest.inference.adaptive import MODES, AdaptivePipeline, AdaptivePolicy
-from wildquest.inference.classifier import EfficientNetClassifier
+from wildquest.inference.v2 import load_v2_classifier
 
 
 def retrospective(rows, species, output):
@@ -122,6 +122,7 @@ def benchmark(args, rows, species, output):
     config = load_config(args.config)
     if args.checkpoint:
         config["checkpoint"] = str(args.checkpoint)
+        config.pop("classifier", None)
         config["policy"] = {"padding": 0.15, "alpha": 0.50}
     modes = benchmark_modes(config, args.mode)
     device = _device(args.device or config["device"])
@@ -135,7 +136,9 @@ def benchmark(args, rows, species, output):
         cuda_init_ms = (perf_counter() - start) * 1000
         torch.cuda.reset_peak_memory_stats(device)
     classifier_start = perf_counter()
-    classifier = EfficientNetClassifier(ROOT / config["checkpoint"], device=device)
+    classifier = load_v2_classifier(config, device=device)
+    if classifier.species != tuple(species):
+        raise ValueError("Classifier species order differs from validation")
     sync()
     classifier_init_ms = (perf_counter() - classifier_start) * 1000
     detector, detector_init_ms = None, None
@@ -200,11 +203,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("retrospective", "cross-checkpoint", "benchmark"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--config", type=Path, default=LEGACY_ADAPTIVE_CONFIG,
+                        help="Benchmark config (default: historical EfficientNet V2)")
     parser.add_argument("--device")
     parser.add_argument("--checkpoint", type=Path,
-                        help="Benchmark this checkpoint with raw equal-weight adaptive scores")
-    parser.add_argument("--samples", type=int, default=1, help="Validation photos per species for benchmarks")
+                        help="Benchmark a legacy EfficientNet checkpoint with raw equal-weight adaptive scores")
+    parser.add_argument("--samples", type=int, default=1,
+                        help="Validation photos per species for benchmarks (0 for all validation photos)")
     parser.add_argument("--mode", action="append", choices=MODES)
     parser.add_argument("--full-attempts", type=Path)
     parser.add_argument("--crop-attempts", type=Path)
@@ -213,7 +218,7 @@ def main():
         parser.error("Cross-checkpoint replay requires --full-attempts and --crop-attempts")
     args.output.mkdir(parents=True, exist_ok=False)
     rows, species, _ = validation_selection(
-        ROOT / "Code/configs", args.samples if args.action == "benchmark" else None)
+        ROOT / "Code/configs", (args.samples or None) if args.action == "benchmark" else None)
     torch.set_num_threads(2)
     if args.action == "retrospective":
         retrospective(rows, species, args.output)

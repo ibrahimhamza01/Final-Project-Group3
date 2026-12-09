@@ -19,5 +19,8 @@ backgroundColor = "#EFE9DA"
 [client]
 toolbarMode = "minimal"
 
+[server]
+address = "127.0.0.1"
+
 [browser]
 gatherUsageStats = false

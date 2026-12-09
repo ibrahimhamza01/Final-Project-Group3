@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run opt-in WildQuest identification or localized multi-animal inference."""
+"""Run WildQuest V2 identification or localized multi-animal inference."""
 
 import argparse
 import json
@@ -10,37 +10,14 @@ from pathlib import Path
 
 from predict_image import ROOT, _device, _image_path
 
-from wildquest.detection.megadetector import MegaDetector, check_detector_device, read_model_bundle
 from wildquest.inference.adaptive import MODES, AdaptivePipeline, AdaptivePolicy, AdaptiveResult
-from wildquest.inference.classifier import EfficientNetClassifier
 from wildquest.inference.pipeline import InferenceError
+from wildquest.inference.v2 import load_v2_classifier, load_v2_config as load_config
+from wildquest.inference.v2 import load_v2_detector as make_detector
 
 DEFAULT_CONFIG = ROOT / "Code/configs/inference_v2.json"
 IDENTIFICATION_CONFIG = ROOT / "Code/configs/identification_v2.json"
-
-
-def make_detector(settings, device):
-    kind = settings["kind"]
-    bundle = (ROOT / settings["bundle"]).resolve()
-    if kind == "grounding_dino":
-        from wildquest.detection.grounding_dino import GroundingDino
-        options = {key: value for key, value in settings.items() if key not in {"kind", "bundle"}}
-        return GroundingDino(bundle, device=device, **options)
-    if kind != "megadetector":
-        raise ValueError(f"Unknown detector type: {kind}")
-    read_model_bundle(bundle)
-    import sparrow_engine
-    if device.startswith("cuda:"):
-        import onnxruntime
-        if "CUDAExecutionProvider" not in onnxruntime.get_available_providers():
-            raise RuntimeError("ONNX Runtime CUDAExecutionProvider is unavailable")
-    sparrow_engine.init(device=device, model_dir=str(bundle.parent))
-    check_detector_device(sparrow_engine, device)
-    return MegaDetector(confidence_threshold=settings["threshold"], expected_device=device)
-
-
-def load_config(path):
-    return json.loads(Path(path).read_text())
+LEGACY_ADAPTIVE_CONFIG = ROOT / "Code/configs/inference_v2_efficientnet.json"
 
 
 def _predict(image, config, mode, device, policy, classifier):
@@ -69,7 +46,11 @@ def main(argv=None, *, stream=None):
     args = parser.parse_args(argv)
     stage = "input"
     try:
-        default_config = IDENTIFICATION_CONFIG if args.mode == "full_image" else DEFAULT_CONFIG
+        default_config = DEFAULT_CONFIG
+        if args.mode == "full_image":
+            default_config = IDENTIFICATION_CONFIG
+        elif args.mode in ("legacy_crop", "padded_crop", "crop_fallback"):
+            default_config = LEGACY_ADAPTIVE_CONFIG
         config = load_config(args.config or default_config)
         image = _image_path(args.image)
         mode = args.mode or config["mode"]
@@ -80,7 +61,7 @@ def main(argv=None, *, stream=None):
         device = args.device or _device(config["device"])
         policy = AdaptivePolicy(**config["policy"])
         stage = "classifier"
-        classifier = EfficientNetClassifier(ROOT / config["checkpoint"], device=device)
+        classifier = load_v2_classifier(config, device=device)
         result = _predict(image, config, mode, device, policy, classifier)
     except Exception as exc:
         result = AdaptiveResult("error", "not_requested", errors=(

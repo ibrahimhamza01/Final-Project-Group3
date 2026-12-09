@@ -4,6 +4,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -11,8 +12,9 @@ CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "src"))
 from wildquest.gamification import GamificationConfig, ObservationService  # noqa: E402
 from wildquest.observations import (ObservationError, ObservationEvent,  # noqa: E402
-                                    ObservationNotFoundError, ObservationStore, Status,
+                                    ObservationNotFoundError, ObservationStore, ReviewDecision, Status,
                                     load_species_names, parse_timestamp)
+from wildquest.observations.store import SCHEMA, VERIFICATION_MIGRATION
 
 NOW = datetime(2026, 11, 20, 18, 0, tzinfo=timezone.utc)
 NAMES = load_species_names()
@@ -114,6 +116,45 @@ class PersistenceTests(unittest.TestCase):
             raw.execute("PRAGMA user_version = 99")
         with self.assertRaisesRegex(ObservationError, "schema v99"):
             ObservationStore(self.db, NAMES)
+
+    def test_v2_migration_preserves_historical_reviews_encounters_and_ledger(self):
+        self.db.parent.mkdir()
+        moment = "2026-11-20T14:00:00.000000+00:00"
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executescript(SCHEMA)
+            for statement in VERIFICATION_MIGRATION:
+                db.execute(statement)
+            db.execute("PRAGMA user_version = 2")
+            for request_id in ("older", "repeat", "pending", "rejected"):
+                db.execute(
+                    """INSERT INTO observations (request_id, user_id, class_id, confidence,
+                              observed_at, status, created_at, requires_verification)
+                       VALUES (?, 'ege', 17, .91, ?, 'NEEDS_REVIEW', ?, 1)""",
+                    (request_id, moment, moment))
+            db.execute("UPDATE observations SET status = 'VERIFIED', reviewed_at = ?, encounter_id = 1 "
+                       "WHERE id IN (1, 2)", (moment,))
+            db.execute("UPDATE observations SET status = 'REJECTED', reviewed_at = ? WHERE id = 4", (moment,))
+            db.execute(
+                """INSERT INTO xp_awards (observation_id, user_id, class_id, reason, points, awarded_at)
+                   VALUES (1, 'ege', 17, 'FIRST_DISCOVERY', 100, ?)""", (moment,))
+        with self.service() as service:
+            first, repeat = service.get(1), service.get(2)
+            self.assertEqual((first.encounter_id, repeat.encounter_id), (1, 1))
+            self.assertEqual(first.verified_class_id, 17)
+            self.assertIsNone(first.reviewer_id)
+            self.assertIsNone(first.review_decision)
+            self.assertEqual(first.to_dict()["reviewed_at"], moment)
+            self.assertEqual(service.get(4).status, Status.REJECTED)
+            self.assertEqual(service.total_xp("ege"), 100)
+            correction = service.review(3, ReviewDecision.CORRECT_AND_APPROVE, reviewer_id="ege",
+                                        corrected_class_id=0, reason="Bill and plumage")
+            self.assertEqual(correction.xp_awarded, 100)
+            self.assertEqual([(row["observation_id"], row["class_id"]) for row in service.xp_history("ege")],
+                             [(1, 17), (3, 0)])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_database_constraints_back_up_validation(self):
         self.service().close()

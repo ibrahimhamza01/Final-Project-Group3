@@ -1,201 +1,257 @@
-"""Identify page: photo in, animals detected and classified, observations recorded."""
+"""Gallery identification and wildlife discovery."""
 
 import streamlit as st
+from wildquest.observations import ObservationError
 
-from app.components import pct, nice_time, page_header, status_badge, xp_text
-from app.contracts import ResponseError, associate_outcomes
-from app.identification_sessions import run_identification
-from app.providers.observations import photo_fingerprint
-from app.render import ImageLoadError, box_color, draw_boxes, load_image
+from app.components import (DISCOVERY_SOURCE_LABELS, REVIEW_LABELS, confidence_text, nice_time,
+                            page_header, status_badge, xp_text)
+from app.contracts import evidence_guesses
+from app.identification_sessions import process_v2, read_v2
+from app.identification_store import IdentificationStore
+from app.photos import load_retained_photo
+from app.providers.observations import StorageError, photo_fingerprint
+from app.render import ImageLoadError, box_color, draw_detection_boxes, load_image
+from app.species import SPECIES
 
-SOURCES = ("📁 Upload a photo", "📷 Use the camera")
-
-
-def _photo_input():
-    source = st.radio("Photo source", SOURCES, horizontal=True, key="photo_source",
-                      label_visibility="collapsed")
-    if source == SOURCES[1]:
-        return st.camera_input("Take a photo of the animal", key="camera")
-    return st.file_uploader("Upload a wildlife photo", type=["jpg", "jpeg", "png", "webp"],
-                            key="upload")
+LIMITATIONS = ("WildQuest suggests from 25 supported species. An unsupported species or a photo "
+               "without wildlife can still receive a confident suggestion.")
+SOURCES = {"full_image": "Whole image", "crop": "Padded animal crop", "fusion": "Whole image + padded animal crop"}
+REASONS = {"low_confidence": "Low confidence", "small_class_margin": "Similar scores for the top species",
+           "small_crop": "Small animal crop", "full_crop_disagreement": "Whole image and crop disagree"}
+PHOTO_TYPES = ["jpg", "jpeg", "png", "webp"]
+DISCOVERY_INPUTS = {"camera": "Live camera capture", "upload": "Upload photograph"}
 
 
 def _details():
-    """Optional observation details. Returns (latitude, longitude, keep_photo)."""
     with st.expander("Observation details (optional)"):
-        keep = st.checkbox("Keep a copy of this photo for my history", value=True, key="keep",
-                           help="Saved only on this computer, in the app's data folder.")
-        st.caption("Location is optional. It only helps tell separate encounters apart and "
-                   "is never shown as precise coordinates.")
-        col1, col2 = st.columns(2)
-        latitude = col1.number_input("Latitude", min_value=-90.0, max_value=90.0, value=None,
-                                     format="%.5f", placeholder="e.g. 38.89950", key="lat")
-        longitude = col2.number_input("Longitude", min_value=-180.0, max_value=180.0,
-                                      value=None, format="%.5f", placeholder="e.g. -77.04910",
-                                      key="lon")
+        keep = st.checkbox("Keep a copy for review, History and restart recovery", value=True, key="keep",
+                           help="Model acceptance and human approval require the saved photo. WildQuest stores it locally "
+                                "with photo metadata removed.")
+        left, right = st.columns(2)
+        latitude = left.number_input("Latitude", min_value=-90.0, max_value=90.0, value=None,
+                                     format="%.5f", key="lat")
+        longitude = right.number_input("Longitude", min_value=-180.0, max_value=180.0, value=None,
+                                       format="%.5f", key="lon")
     return latitude, longitude, keep
 
 
-def _animal_card(index, animal, outcome, is_mock, review_threshold):
-    """Species, status and XP first; the detailed scores fold away underneath."""
-    with st.container(border=True):
-        best = animal.best
-        badge = status_badge(outcome["status"]) if outcome and outcome.get("status") else ""
-        st.markdown(
-            f"<span style='color:{box_color(index)};font-weight:800'>■ {index + 1}</span>&nbsp; "
-            f"<span class='wq-species'>{best.common_name}</span> &nbsp;{badge}<br>"
-            f"<span class='wq-sci'>{best.scientific_name}</span>", unsafe_allow_html=True)
-        if outcome and outcome.get("error"):
-            st.error(outcome["error"])
-        elif outcome:
-            st.markdown(xp_text(outcome))
-        else:
-            st.warning("Observation saving is unfinished.")
-        status = outcome.get("status") if outcome else None
-        if status == "NEEDS_REVIEW":
-            st.warning(f"Not sure: confidence is below {pct(review_threshold)}, so this is saved "
-                       "as **Needs review**. It earns no XP and doesn't count as a discovery "
-                       "unless a reviewer approves it.")
-        with st.expander(f"Confidence details · {pct(best.confidence)}"):
-            st.progress(best.confidence, text=f"Classifier confidence {pct(best.confidence)}")
-            if status == "VERIFIED":
-                st.caption(f"Verified automatically (confidence at or above "
-                           f"{pct(review_threshold)}).")
-            st.caption("Top 3 possibilities" + (" (demo prediction)" if is_mock else ""))
-            st.table([{"#": rank, "Species": g.common_name, "Scientific name": g.scientific_name,
-                       "Confidence": pct(g.confidence)} for rank, g in enumerate(animal.top, 1)])
-            st.caption(f"Animal detector confidence: {pct(animal.detector_confidence)}")
+def render_suggestion(evidence, scope, *, heading=None, show_top=False):
+    top = evidence_guesses(evidence, scope)
+    best = top[0]
+    if heading:
+        st.markdown(f"**{heading}**")
+    st.markdown(f"**Suggested species · {best.common_name}**")
+    st.caption(f"{best.scientific_name} · {SPECIES[best.class_id].group} · {SOURCES[evidence['source']]}")
+    st.progress(best.confidence, text=f"Calibrated confidence {confidence_text(best.confidence)}")
+    if evidence["identification_status"] == "abstained":
+        reasons = ", ".join(REASONS[reason] for reason in evidence["review_reasons"])
+        st.warning(f"Model abstained · {reasons}.")
+    else:
+        st.caption("Meets the model’s confidence policy.")
+    with st.expander("Top 3 predictions", expanded=show_top or scope == "whole_image"):
+        st.table([{"Species": guess.common_name, "Scientific name": guess.scientific_name,
+                   "Confidence": confidence_text(guess.confidence)} for guess in top])
 
 
-def _retry_button(container, key, help_text):
-    return container.button("🔄 Try again", key=f"retry:{key}", help=help_text)
-
-
-def _show_results(entry, image, name, observations, key="photo"):
-    """Draw the result. Returns True when the user asked to try again."""
-    left, right = st.columns([3, 2], gap="large")
-    result = entry.get("result")
-    steps = entry["retry_steps"]
-    retry_help = "Retry " + " and ".join(steps) + "." if steps else ""
+def _legacy(entry):
     if entry.get("legacy_ids"):
-        left.image(image, caption=name, width="stretch")
-        count = len(entry["legacy_ids"])
-        right.info(f"This photo was recorded by a previous version. See its {count} journal "
-                   f"{'entry' if count == 1 else 'entries'} in History. The original detection "
-                   "plan is unavailable, so this submission cannot be resumed.")
-        return False
-    if result is None or result.status == "error":
-        left.image(image, caption=name, width="stretch")
-        right.error(entry.get("error") or result.message)
-        for warning in result.warnings if result else ():
-            right.warning(warning)
-        if steps:
-            right.caption(retry_help)
-        return bool(steps) and _retry_button(right, key, retry_help)
-    if result.status == "no_animal":
-        left.image(image, caption=name, width="stretch")
-        right.warning("**No animal found in this photo.**\n\nTry a photo where the animal is "
-                      "larger in the frame, in focus, and clear of branches or grass.")
-        return False
-
-    left.image(draw_boxes(image, result.animals), caption=name, width="stretch")
-    when = nice_time(entry["observed_at"].isoformat())
-    time_source = "photo capture" if entry["time_source"] == "photo" else "upload"
-    left.caption(f"Original observation time {when} ({time_source}) · location "
-                 f"{'shared' if entry['has_location'] else 'unshared'}")
-
-    try:
-        outcomes = associate_outcomes(result, entry["outcomes"])
-    except ResponseError as exc:
-        right.error(f"Observation conflict requires attention. {exc}")
-        outcomes = {}
-    saved = [o for o in outcomes.values() if not o.get("error")]
-    count = len(result.animals)
-    with right:
-        st.subheader(f"Found {count} animal{'s' if count != 1 else ''}")
-        if entry.get("save_error"):
-            st.error(entry["save_error"])
-        if saved:
-            new = [o for o in saved if o["outcome"] != "DUPLICATE_REQUEST"]
-            already = len(saved) - len(new)
-            gained = sum(o["xp_awarded"] for o in saved)
-            line = (f"Recorded {len(new)} observation{'s' if len(new) != 1 else ''} · "
-                    f"<span class='wq-xp'>+{gained} XP</span> · total {saved[0]['total_xp']} XP")
-            if already and new:
-                line += f" · {already} already in your journal"
-            elif already:
-                prefix = "This photo is already recorded" if already == count and not steps else (
-                    f"{already} already in your journal")
-                line = (f"{prefix} · <span class='wq-xp'>+0 XP</span> · total "
-                        f"{saved[0]['total_xp']} XP")
-            st.markdown(line, unsafe_allow_html=True)
-            names = [animal.best.common_name for animal in result.animals
-                     if outcomes.get(animal.animal_id, {}).get("new_species")]
-            if names:
-                st.success("🌟 New in your collection: " + ", ".join(names))
-        if entry["recorded_count"] > len(saved):
-            st.caption(f"{entry['recorded_count']} linked journal entries. Some statuses "
-                       "could not be displayed.")
-        for warning in result.warnings:
-            st.warning(warning)
-        for notice in entry["notices"]:
-            st.info(notice)
-        if steps:
-            st.caption(retry_help)
-        retry = bool(steps) and _retry_button(st, key, retry_help)
-        threshold = observations.review_threshold
-        for i, animal in enumerate(result.animals):
-            _animal_card(i, animal, outcomes.get(animal.animal_id), result.is_mock, threshold)
-    st.caption("Confidence is the model's estimate, not a guarantee. Uncertain identifications "
-               "stay pending until reviewed.")
-    return retry
-
-
-def render(config, observations, scenario, get_inference):
-    page_header("Identify wildlife", "Add a photo and WildQuest finds each animal, names the "
-                "species and adds it to your field journal.")
-    photo = _photo_input()
-    latitude, longitude, keep = _details()
-    if photo is None:
-        st.session_state.pop("identified", None)
-        st.info("Upload a photo of a mammal, bird, reptile or amphibian from the DMV area "
-                "to see what WildQuest finds.")
+        st.info("This photo already has observations in History from an earlier version.")
         return
+    st.info("This is a saved submission from the earlier inference provider.")
+    outcomes = {outcome["animal_id"]: outcome for outcome in entry["outcomes"]}
+    for animal in entry["result"].animals:
+        outcome = outcomes.get(animal.animal_id, {})
+        status = outcome.get("status")
+        st.markdown(f"**{animal.best.common_name}** · {confidence_text(animal.best.confidence)}"
+                    + (f" · {status_badge(status)}" if status else ""), unsafe_allow_html=True)
+        if outcome.get("error"):
+            st.error(outcome["error"])
+
+
+def _open_review(observation_id):
+    st.session_state["review_target"] = observation_id
+    st.session_state["page"] = "Review"
+
+
+def _results(entry, image, discovery, *, key, can_retry):
+    if entry.get("legacy_session") or entry.get("legacy_ids"):
+        if image is not None:
+            result = entry.get("result")
+            st.image(draw_detection_boxes(image, [animal.box for animal in result.animals])
+                     if result else image, width="stretch")
+        _legacy(entry)
+        return False
+
+    left, right = st.columns([3, 2], gap="large")
+    animals = entry["animals"]
+    if image is not None:
+        left.image(draw_detection_boxes(image, [animal["box"] for animal in animals])
+                   if animals else image, width="stretch")
+    if discovery:
+        left.caption(DISCOVERY_SOURCE_LABELS[entry["discovery_source"]])
+        time_source = "photo timestamp" if entry["time_source"] == "photo" else "submission"
+        location = "shared" if entry["has_location"] else "unshared"
+        left.caption(f"{nice_time(entry['observed_at'].isoformat())} ({time_source}) · location {location}")
+
+    with right:
+        for error in (entry["setup_error"], entry["save_error"]):
+            if error:
+                st.error(error)
+        for warning in entry["warnings"]:
+            st.warning(warning)
+        if entry["retention_notice"]:
+            st.info(entry["retention_notice"])
+        if discovery:
+            if entry["localization_failed"]:
+                st.warning("Animal localization is unfinished.")
+            elif not animals:
+                st.info("No animal was localized. This capture has no localized observations.")
+            else:
+                st.subheader(f"Found {len(animals)} animal{'s' if len(animals) != 1 else ''}")
+            for index, animal in enumerate(animals):
+                with st.container(border=True):
+                    st.markdown(f"<span style='color:{box_color(index)}'>■</span> "
+                                f"**Animal {index + 1}**", unsafe_allow_html=True)
+                    if animal["evidence"]:
+                        render_suggestion(animal["evidence"], "localized")
+                    else:
+                        st.warning("Species classification is unfinished.")
+                    if animal["provisional"]:
+                        st.caption("Provisional crop suggestion. The whole-image result is needed for fusion.")
+                    outcome = animal["outcome"]
+                    if outcome:
+                        if outcome.get("error"):
+                            st.error(outcome["error"])
+                        else:
+                            model_accepted = outcome.get("automatic_policy") is not None
+                            st.markdown(status_badge(outcome["status"], model_accepted=model_accepted),
+                                        unsafe_allow_html=True)
+                            verified = outcome["verified_class_id"]
+                            if verified is not None:
+                                label = "Model-accepted species" if model_accepted else "Verified species"
+                                st.markdown(f"**{label} · {SPECIES[verified].common_name}**")
+                            decision = outcome["review_decision"]
+                            if decision:
+                                st.caption(REVIEW_LABELS[decision])
+                            st.markdown(xp_text(outcome))
+                            if outcome["status"] == "NEEDS_REVIEW":
+                                observation_id = outcome["observation_id"]
+                                st.button("Review observation", key=f"review:{key}:{observation_id}",
+                                          on_click=_open_review, args=(observation_id,))
+                    st.caption(f"Animal detector confidence {confidence_text(animal['detector_confidence'])}")
+
+        if entry["whole"]:
+            render_suggestion(entry["whole"], "whole_image",
+                              heading="Whole-image suggestion" if discovery else None)
+            if discovery:
+                st.caption("Photo-level evidence. A journal entry requires a localized animal.")
+        if entry["retry_steps"]:
+            st.caption("Unfinished · " + ", ".join(entry["retry_steps"]))
+            if can_retry:
+                return st.button("Try again", key=f"retry:{key}")
+            st.caption("The original pixels are needed to retry unfinished inference.")
+    return False
+
+
+def _run(config, observations, get_inference, experience, **kwargs):
+    try:
+        with st.spinner("Processing photo…"):
+            return process_v2(config, observations, get_inference, experience, **kwargs)
+    except (ImageLoadError, StorageError, OSError, KeyError, ValueError) as exc:
+        st.error(str(exc))
+        return None
+
+
+def _recent(config, observations, get_inference, experience):
+    store = IdentificationStore(observations)
+    rows = {row["id"]: row for row in store.recent(observations.user_id, experience)}
+    if not rows:
+        return
+    selected = st.selectbox(
+        "Saved submissions", [None, *rows], key=f"recent:{experience}",
+        format_func=lambda key: (f"{nice_time(rows[key]['observed_at'])} · {key[:8]}"
+                                 if key else "Choose a saved result"),
+    )
+    if selected is None:
+        return
+    entry = read_v2(observations, experience, selected)
+    image = None
+    if entry["image_ref"]:
+        capture, _ = store.snapshot(selected)
+        try:
+            image = load_retained_photo(config.photo_dir, capture)
+        except ObservationError as exc:
+            st.warning(str(exc))
+    # Storage reconciliation can run without pixels when an immutable result already exists.
+    storage_pending = "saving the submission" in entry["retry_steps"]
+    if _results(entry, image, experience == "discovery", key=selected,
+                can_retry=image is not None or storage_pending):
+        if _run(config, observations, get_inference, experience, submission_id=selected):
+            st.rerun()
+
+
+def render(config, observations, scenario, get_inference, *, discovery=False):
+    experience = "discovery" if discovery else "gallery"
+    discovery_source = None
+    if discovery:
+        page_header("Wildlife Discovery", "Submit a wildlife photo to identify and record localized animals.")
+        discovery_source = st.radio("Photo source", list(DISCOVERY_INPUTS),
+                                    format_func=DISCOVERY_INPUTS.get, horizontal=True, key="discovery_source")
+        if discovery_source == "camera":
+            photo = st.camera_input("Take a wildlife photo", key="camera")
+        else:
+            photo = st.file_uploader("Upload a discovery photograph", type=PHOTO_TYPES, key="discovery_upload")
+        latitude, longitude, keep = _details()
+    else:
+        page_header("Photo Identification", "Get a species suggestion for a photo from your gallery.")
+        photo = st.file_uploader("Upload a wildlife photo", type=PHOTO_TYPES, key="upload")
+        latitude = longitude = None
+        keep = False
+    st.caption(LIMITATIONS)
+    if discovery and not config.is_mock:
+        st.caption("Strong single-animal results with a saved photo may earn XP automatically. "
+                   "The model can accept the wrong species, including when the pictured animal falls "
+                   "outside its 25 supported species. Other localized results go to Review.")
+
+    if photo is None:
+        st.session_state.pop(f"result:{experience}", None)
+        _recent(config, observations, get_inference, experience)
+        return
+
     data = photo.getvalue()
-    name = getattr(photo, "name", "camera photo")
     try:
         image = load_image(data)
     except ImageLoadError as exc:
-        st.error(f"{exc} Please upload a JPG, PNG or WebP photo.")
+        st.error(str(exc))
         return
-
-    # Keep only the presentation for the current uploader instance.
-    key = (str(config.db_path), observations.user_id, photo_fingerprint(data),
-           getattr(photo, "file_id", name), scenario)
-    cached = st.session_state.get("identified")
-    retrying = st.session_state.pop("retry", None) == key
-    if cached is None or cached[0] != key or retrying:
-        if not retrying:
-            left, right = st.columns([3, 2], gap="large")
-            left.image(image, caption=name, width="stretch")
-            right.markdown("#### Ready to identify")
-            right.caption("Each identified animal becomes a journal entry. If this photo was "
-                          "submitted earlier, its original time, location and photo preference "
-                          "are used.")
-            if not right.button("🔍 Identify animals", type="primary", key=f"identify:{key}",
-                                width="stretch"):
-                return
-        try:
-            with st.spinner("Processing this photo…"):
-                entry = run_identification(
-                    lambda: get_inference(config), observations, data, image, name, scenario,
-                    latitude, longitude, config.photo_dir, keep_photo=keep,
-                    provenance=config.inference_provenance)
-        except ValueError as exc:
-            st.error(str(exc))
+    key = (str(config.db_path), observations.user_id, photo_fingerprint(data), scenario)
+    state_key = f"result:{experience}"
+    saved = st.session_state.get(state_key)
+    if saved and saved[0] != key:
+        saved = None
+    if saved is None:
+        left, right = st.columns([3, 2], gap="large")
+        left.image(image, width="stretch")
+        button = "Submit discovery" if discovery else "Identify photo"
+        if not right.button(button, type="primary", key=f"submit:{experience}"):
             return
-        st.session_state["identified"] = (key, entry)
-        st.rerun()
-    if _show_results(cached[1], image, name, observations, key):
-        st.session_state["retry"] = key
+    else:
+        entry = saved[1]
+        if entry.get("submission_id") and not entry.get("legacy_session"):
+            current = read_v2(observations, experience, entry["submission_id"])
+            for field in ("setup_error", "save_error"):
+                if current["retry_steps"] and entry.get(field) and not current[field]:
+                    current[field] = entry[field]
+            entry = current
+            st.session_state[state_key] = (key, entry)
+        elif entry.get("legacy_session"):
+            entry = read_v2(observations, experience, entry["submission_id"], historical=True)
+        if not _results(entry, image, discovery, key=experience, can_retry=True):
+            return
+
+    entry = _run(config, observations, get_inference, experience, data=data, image=image,
+                 filename=photo.name, scenario=scenario, latitude=latitude, longitude=longitude,
+                 keep_photo=keep, discovery_source=discovery_source)
+    if entry is not None:
+        st.session_state[state_key] = (key, entry)
         st.rerun()

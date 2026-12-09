@@ -1,16 +1,17 @@
 # WildQuest experimental classifiers
 
-This directory covers the [Issue #32](https://github.com/ibrahimhamza01/WildQuest/issues/32) classifier experiments and independent review of [PR #35](https://github.com/ibrahimhamza01/WildQuest/pull/35). The [review report](results/experiment_summary.md) records the decision for each mode. The adjacent CSVs distinguish [author-reported results](results/comparison.csv) and the [independent matched comparison](results/independent_comparison.csv). The [selected inference policies](results/selected_policies.json) are experimental handoff data for [Issue #31](https://github.com/ibrahimhamza01/WildQuest/issues/31).
+This directory covers the [Issue #32](https://github.com/ibrahimhamza01/WildQuest/issues/32) classifier experiments and independent review of [PR #35](https://github.com/ibrahimhamza01/WildQuest/pull/35). The [review report](results/experiment_summary.md) records the decision for each mode. The adjacent CSVs distinguish [author-reported results](results/comparison.csv) and the [independent matched comparison](results/independent_comparison.csv). The [selected inference policies](results/selected_policies.json) supply the production V2 defaults introduced under [Issue #31](https://github.com/ibrahimhamza01/WildQuest/issues/31).
 
 ## Inference contract
 
-`ExperimentalClassifier` loads once and exposes `species` and `predict_probabilities(image)` for `AdaptivePipeline`. The adapter returns raw scores in the frozen class order and a deterministic Top-3. V2 fuses raw full-image and padded-crop vectors with equal weight for a single accepted animal, then applies the temperature for the evidence source. Standalone callers can opt into temperature scaling through `predict(image, temperature=...)`.
+`ExperimentalClassifier` loads once and exposes `species` and `predict_probabilities(image)` for `AdaptivePipeline`. It wraps the shared `CheckpointClassifier` and returns raw scores in the frozen class order and a deterministic Top-3. V2 fuses raw full-image and padded-crop vectors with equal weight for a single accepted animal, then applies the temperature for the evidence source. Standalone callers can opt into temperature scaling through `predict(image, temperature=...)`.
 
 The three received artifacts are pinned by checkpoint and provenance SHA-256 in `model/artifacts.py`. A checkpoint from the revised trainer requires an explicit SHA-256 and embedded frozen dataset and preprocessing metadata. Every checkpoint load uses `weights_only=True` and strict state loading. The runner verifies the exact train and validation populations with the frozen manifest and reads only authorized supervised image bytes.
 
 ## Reproduce the review
 
-Run from the repository root with the documented A10G environment, the original and C1 checkpoints, the three transferred run directories, and the verified detector bundle and trace. Set `review_run` to a fresh directory under `outputs/classifier_review/`. `review.py verify` takes a JSON output path. The other stages create new destinations.
+Run from a repository checkout with the PR #30 merge commit available for the
+historical trace source checks. Use the documented A10G environment, the original and C1 checkpoints, the three transferred run directories, and the verified detector bundle and trace. Set `review_run` to a fresh directory under `outputs/classifier_review/`. `review.py verify` takes a JSON output path. The other stages create new destinations.
 
 ```bash
 review_run=outputs/classifier_review/independent-reproduction

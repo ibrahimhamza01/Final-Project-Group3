@@ -1,9 +1,6 @@
 # WildQuest V2 computer vision
 
-Streamlit uses the legacy crop pipeline and the existing observation and XP
-workflow. V2 is available through the backend library and CLI. The V2
-validation runner uses the frozen development validation split. Formal V2
-evaluation and Streamlit integration are pending.
+Streamlit and the CLI use shared V2 inference. The app persists photo-level and localized evidence separately, and discovery observations require explicit verification. Validation uses the frozen validation population. Formal V2 evaluation is pending. [Streamlit integration](app_integration.md)
 
 ## Inference contract
 
@@ -21,40 +18,120 @@ Keep one loaded `AdaptivePipeline` per reusable runtime. The CLI loads a fresh i
 
 ## V2 runtime
 
-Use `AdaptivePipeline.predict(...).to_dict()` to consume the response contract
-described above. The selected identification config loads C1 with ImageNet center
-crop, temperature 1.50, confidence cutoff 0.65 and minimum class margin 0.15.
-The selected adaptive config uses the original EfficientNet checkpoint and
-MegaDetector V6 at detector confidence 0.20. It preserves the detector box,
-uses 15% crop padding, fuses one animal's full and crop vectors equally, and
-classifies each animal's crop independently when there are multiple animals.
-The adaptive full-image and crop temperatures are 1.50 and 1.60. Fusion has
-no temperature adjustment. Its full-image, crop and fusion cutoffs are 0.70,
-0.65 and 0.50, with minimum class margin 0.15 and a 16-pixel minimum crop side
-for localized evidence.
+The default V2 configurations resolve model identity and the target-95%-accuracy
+operating points from the [selected policies](../experiments/classifier_improvement/results/selected_policies.json).
+Both use ConvNeXt-Small at 384 × 384 pixels. Preprocessing applies EXIF
+orientation, RGB conversion, bicubic short-edge resize to 439 pixels, center
+crop to 384 × 384, and ImageNet normalization in the frozen 25-species order.
 
-For a CLI smoke check, use a user-provided photograph or the existing mixed scene.
+| Workload | Temperature by source | Confidence cutoff | Minimum margin |
+| --- | --- | ---: | ---: |
+| Standalone identification | Full image 0.85 | 0.7624612054683995 | 0 |
+| Adaptive discovery | Full image 0.85, crop 1.00, fusion 0.75 | 0.6085495976827207 | 0 |
+
+Adaptive discovery uses MegaDetector V6 `MDV6-yolov10-e` at 0.20, with 15% crop
+padding and a 16-pixel minimum padded crop side. The classifier emits raw
+softmax scores for all classes. The pipeline averages the raw full-image and
+crop vectors equally for single-animal fusion, then applies the fusion
+temperature once. Whole-image evidence and individual crops use their own
+temperatures once. Thresholds apply to the calibrated evidence.
+Unsupported species and empty scenes can still receive high-confidence
+suggestions. The selected zero minimum margin leaves the unsupported-species
+status unassessed.
+
+### Artifacts and CLI
+
+Request the approved `best.pt` and matching `provenance.json` from the team.
+Place both under `outputs/classifier_experiments/convnext_small_384_v1/`.
+The default loader checks the checkpoint and sidecar before constructing the
+model, verifies the frozen class order and preprocessing metadata, and loads
+the state dictionary strictly.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `best.pt` | `110f4846f6faf33284fb344cc4d7f390d80c450135b15301414e8a3c48a74e6f` |
+| `provenance.json` | `b66aaee1b3f5c7be137bd725648d31b5fa87ba76b74d743c71a7392df71f6443` |
+| MegaDetector `1/model.onnx` | `9a9f22b85046496fb3b8cdb9b8ad27a4485bf6daf1f43de7fb10f9b44e702c13` |
+| MegaDetector `manifest.toml` | `56ecf2dc6f43442d8710ea4d3d4b239b3032373fe6b85298a5befede3bb207fe` |
+| MegaDetector `labels.txt` | `71bd370ed7edc514c5acfc2fc352363b17585fe6ea7934a32f8933776ba94171` |
+
+Place the unpacked detector at the path named in
+[inference_v2.json](../configs/inference_v2.json). See the detector setup
+for the CPU and CUDA runtime packages. [Detector setup](inference_pipeline.md)
 
 ```bash
-source ~/dl-venv/bin/activate
 photo=outputs/cv_improvement/negatives/mixed.jpg
-python Code/scripts/predict_image_v2.py --config Code/configs/identification_v2.json --image "$photo"
-python Code/scripts/predict_image_v2.py --config Code/configs/inference_v2.json --image "$photo"
+python Code/scripts/predict_image_v2.py --mode full_image --image "$photo"
+python Code/scripts/predict_image_v2.py --image "$photo"
 ```
 
-`--mode full_image` without a config also selects C1. An explicit config
-chooses the checkpoint and policy for that invocation. For CPU, pass
-`--device cpu` in the environment with the CPU detector pair. The adaptive
-CLI can return a partial result with only whole-image evidence if detector
-initialization or localization fails. Exit code 3 signals a partial result
-with usable evidence. Exit code 1 signals an error.
+Supply your own photograph or use the approved mixed scene above. The default
+device is `cuda:0`. Pass `--device cpu` with the CPU runtime. Standalone
+identification skips detector initialization. Exit code 3 means partial
+evidence with an inference failure, and exit code 1 means an error without a
+usable result. An adaptive detector setup failure can still return whole-image
+evidence.
 
-### Subsequent Streamlit integration
+Use the corresponding EfficientNet configuration for an explicit rollback or
+baseline reproduction. The existing crop-only CLI modes and the benchmark
+command without `--config` continue to default to the historical EfficientNet
+configuration.
 
-- Add an explicit V2 provider and route for identification and adaptive localization. Reuse the loaded models for each configured runtime. Keep existing sessions on their recorded backend and model provenance, including checkpoint and detector identities and their effective settings.
-- Render `whole_image` as photo-level evidence. Create animal cards only from entries in `localized` with a valid original detector box. Use `detection.box` for the source outline and `crop_box` for the classifier view. Both use EXIF-oriented pixels. Normalize by the oriented width and height at the UI boundary. Keep source, detector index, calibration metadata, probabilities, abstention and errors with the evidence. Handle `not_requested`, zero detections and detector failure as distinct localization outcomes.
-- Keep every V2 suggestion in a review-only flow until independently confirmed, including high-confidence localized suggestions. `ObservationService.record` uses confidence to determine immediate verification and XP and does not read V2 review flags. Gate submissions before that call. Preserve the calibrated confidence and use the existing verification and XP rules. Whole-image suggestions alone cannot create localized animals or enter the automatic observation path.
-- Persist the detection plan before classification or recording so recovery can reuse stable submission and animal IDs. Retain the full-image evidence needed to resume fusion against the same oriented upload and selected model settings. Preserve the app-generated observation request ID and exact payload across retries. A fresh inference can reorder detections. Its response-local `detection_id` and detector index are association keys within that response.
+```bash
+python Code/scripts/predict_image_v2.py --config Code/configs/identification_v2_efficientnet.json --image "$photo"
+python Code/scripts/predict_image_v2.py --config Code/configs/inference_v2_efficientnet.json --image "$photo"
+```
+
+### Reuse a classifier and verify the runtime
+
+Load the V2 configuration with `load_v2_config` and create one classifier per
+device with `load_v2_classifier`. Pass the same classifier and its `species`
+to both pipelines. Each pipeline owns its mode-specific policy. The adaptive
+pipeline receives a detector from `load_v2_detector(adaptive["detector"], device)`.
+Keep the loaded pipelines across
+requests and use `AdaptivePipeline.predict(...).to_dict()` for the response.
+When running from a source checkout, put `Code/src` on `PYTHONPATH`. Include the
+selected policies file and both default configs with the backend deployment.
+
+```python
+from wildquest.inference.adaptive import AdaptivePipeline, AdaptivePolicy
+from wildquest.inference.v2 import load_v2_classifier, load_v2_config
+
+identification = load_v2_config("Code/configs/identification_v2.json")
+classifier = load_v2_classifier(identification, device="cpu")
+standalone = AdaptivePipeline(
+    classifier, classifier.species, policy=AdaptivePolicy(**identification["policy"]),
+)
+result = standalone.predict("photo.jpg", mode="full_image").to_dict()
+```
+
+For a matched runtime check, use the default V2 configs and four frozen
+validation photos per species. Use fresh output directories for each command.
+Pass `--samples 0` for the full frozen validation population.
+
+```bash
+python Code/scripts/evaluate_improved_pipeline.py benchmark --config Code/configs/identification_v2.json \
+  --device cuda:0 --samples 4 --mode full_image --output outputs/cv_improvement/stage1-identification
+python Code/scripts/evaluate_improved_pipeline.py benchmark --config Code/configs/inference_v2.json \
+  --device cuda:0 --samples 4 --mode adaptive --output outputs/cv_improvement/stage1-discovery
+```
+
+Stage 1 reproduced the independent validation results on the NVIDIA A10G.
+Both modes matched all 2,500 reference results with a maximum probability
+delta of zero. This comparison used the verified detector trace for adaptive
+inference. A separate live adaptive run matched all 100 responses on the
+fixed latency sample, including detector confidences and boxes.
+
+| Mode | Validation Top-1 | Validation Top-3 | Macro F1 | Live P95 / PR #35 P95 |
+| --- | ---: | ---: | ---: | ---: |
+| Standalone | 93.00% | 97.04% | 0.9299 | 34.50 / 33.29 ms |
+| Adaptive | 92.88% | 97.24% | 0.9288 | 499.91 / 503.57 ms |
+
+Adaptive accepted accuracy was 95.31% at 92.88% acceptance coverage.
+
+### Streamlit integration
+
+Photo Identification and Wildlife Discovery use separate policies with one shared ConvNeXt classifier. Discovery persists its detection plan, raw scores and verification requirements before linking localized observations to History. [Session recovery and verification](app_integration.md)
 
 ### Subsequent V2 final evaluation
 
@@ -187,12 +264,12 @@ and boxes. Issue #20 used batch one and recorded 92.84% Top-3 for the full
 path and 93.64% for the replayed equal-weight adaptive path. The batched repeat
 preserved Top-1 and changed one Top-3 membership per path.
 
-Select C1 for the independent identification workload through
-`Code/configs/identification_v2.json`. It gained 16 Top-1 matches over the
+The PR #30 identification baseline uses C1 through
+`Code/configs/identification_v2_efficientnet.json`. It gained 16 Top-1 matches over the
 baseline, including four on the comparison partition. It gained five
-amphibian and three reptile matches overall. Select the original checkpoint
+amphibian and three reptile matches overall. The PR #30 adaptive baseline uses the original checkpoint
 with MegaDetector at 0.20 for localized requests through
-`Code/configs/inference_v2.json`. Both fine-tuned models lost conditional
+`Code/configs/inference_v2_efficientnet.json`. Both fine-tuned models lost conditional
 padded-crop accuracy (83.80% original, 82.02% C1, 82.52% C2). In adaptive
 mode, C1 tied the original on comparison Top-1 and improved Top-3 while
 its isolated crop accuracy and reptile group result were weaker. C2 led
@@ -352,14 +429,16 @@ was revised in response. The selected live predictions made 37 raw
 high-confidence mistakes at the descriptive 0.90 cutoff and 21 after
 calibration. Comparison counts were 16 and 9.
 
-Run a fresh verification sweep using the provisioned models and host CUDA
-access. This command reads only the validation image split. Use a fresh output
-directory. `--resume` continues an interrupted sweep with matching inputs,
-and `--report-only` regenerates reports without model execution.
+Run a fresh historical EfficientNet verification sweep using the provisioned
+models and host CUDA access. This command reads only the validation image
+split. Use a fresh output directory. `--resume` continues an interrupted
+sweep with matching inputs, and `--report-only` regenerates reports without
+model execution. Archived reports can resolve the original config hash to
+the byte-identical EfficientNet config at its new path.
 
 ```bash
 source ~/dl-venv/bin/activate
-python Code/scripts/evaluate_live_v2.py --config Code/configs/inference_v2.json \
+python Code/scripts/evaluate_live_v2.py --config Code/configs/inference_v2_efficientnet.json \
   --output outputs/cv_improvement/live-validation-repro
 ```
 
@@ -473,7 +552,7 @@ python Code/scripts/evaluate_improved_pipeline.py cross-checkpoint --full-attemp
 python Code/scripts/analyze_improved_confidence.py --attempts "$out/repro-eval-c1/full_image/attempts.jsonl" --output "$out/repro-c1-confidence"
 python Code/scripts/analyze_improved_confidence.py --attempts "$out/repro-eval-baseline/fusion_050/attempts.jsonl" --prediction-source fusion --output "$out/repro-fusion-confidence"
 python Code/scripts/analyze_improved_confidence.py --attempts "$out/repro-eval-baseline/crop_t020_p015/attempts.jsonl" --output "$out/repro-crop-confidence"
-python Code/scripts/evaluate_improved_pipeline.py benchmark --config Code/configs/identification_v2.json --samples 4 --mode full_image --output "$out/repro-full-runtime"
+python Code/scripts/evaluate_improved_pipeline.py benchmark --config Code/configs/identification_v2_efficientnet.json --samples 4 --mode full_image --output "$out/repro-full-runtime"
 python Code/scripts/evaluate_improved_pipeline.py benchmark --samples 4 --mode adaptive --output "$out/repro-adaptive-runtime"
 python Code/scripts/evaluate_improved_pipeline.py benchmark --samples 4 --mode legacy_crop --output "$out/repro-legacy-runtime"
 python Code/scripts/evaluate_improved_pipeline.py benchmark --samples 4 --mode legacy_crop --mode padded_crop --mode crop_fallback --output "$out/repro-crop-runtime"
@@ -515,5 +594,5 @@ for file in blank forest cat dog butterfly mixed; do
   external+=(--external "$out/negatives/$file.jpg")
 done
 python Code/scripts/evaluate_wildlife_detector.py --external-only --output "$out/repro-dino-external" "${external[@]}"
-python Code/scripts/evaluate_wildlife_detector.py --config Code/configs/inference_v2.json --external-only --output "$out/repro-v2-external" "${external[@]}"
+python Code/scripts/evaluate_wildlife_detector.py --config Code/configs/inference_v2_efficientnet.json --external-only --output "$out/repro-v2-external" "${external[@]}"
 ```

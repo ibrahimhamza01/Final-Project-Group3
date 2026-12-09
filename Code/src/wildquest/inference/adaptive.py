@@ -150,6 +150,20 @@ class AdaptiveResult:
         return data
 
 
+@dataclass(frozen=True)
+class PlannedAnimal:
+    index: int
+    detection: Detection
+    crop_box: tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class DetectionPlan:
+    animals: tuple[PlannedAnimal, ...]
+    accepted_count: int
+    errors: tuple[InferenceError, ...]
+
+
 class AdaptivePipeline:
     """Reuse model instances across requests. Detection IDs are response-local."""
 
@@ -180,6 +194,69 @@ class AdaptivePipeline:
         return Evidence(scope, source, result, tuple(reasons), disagreement=disagreement,
                         calibration_temperature=temperature, raw_confidence=raw_confidence, **box_data)
 
+    def classify_pixels(self, pixels):
+        """Validate raw classifier output before it is used for any evidence."""
+        result = self.classifier.predict_probabilities(pixels)
+        validate_prediction(result, self.species)
+        return result
+
+    def detection_plan(self, source, *, mode="adaptive"):
+        """Freeze original detector indices and crop geometry in oriented pixels."""
+        if self.detector is None:
+            raise ValueError("A detector is required for localization")
+        detections = self.detector.detect_indexed(source)
+        if not isinstance(detections, list):
+            raise TypeError("Expected an indexed detection list")
+
+        animals, errors = [], []
+        indices = Counter(item[0] for item in detections
+                          if isinstance(item, (list, tuple)) and len(item) == 2
+                          and type(item[0]) is int and item[0] >= 0)
+        duplicates = {index for index, count in indices.items() if count > 1}
+        errors.extend(InferenceError("detector", "ValueError", "Duplicate detector index", index)
+                      for index in sorted(duplicates))
+        for item in detections:
+            index = None
+            stage = "detector"
+            try:
+                if not isinstance(item, (list, tuple)) or len(item) != 2:
+                    raise ValueError("Expected an indexed animal detection")
+                index, detection = item
+                if type(index) is int and index in duplicates:
+                    continue
+                if (type(index) is not int or index < 0
+                        or not isinstance(detection, Detection) or detection.category != "animal"
+                        or not unit_number(detection.confidence)):
+                    raise ValueError("Invalid indexed animal detection")
+                stage = "crop"
+                if not is_valid_pixel_box(detection.box, source.size):
+                    raise ValueError("Invalid oriented detector box")
+                crop_box = (detection.box if mode == "legacy_crop"
+                            else padded_box(detection.box, source.size, self.policy.padding))
+                animals.append(PlannedAnimal(index, detection, crop_box))
+            except Exception as exc:
+                errors.append(InferenceError(stage, type(exc).__name__, str(exc),
+                                             index if type(index) is int else None))
+        return DetectionPlan(tuple(animals), len(detections), tuple(errors))
+
+    def whole_evidence(self, full):
+        return self._evidence(full, "whole_image", "full_image")
+
+    def localized_evidence(self, animal, crop, *, full=None, mode="adaptive"):
+        """Build localized evidence. Supply full only for the adaptive single-animal route."""
+        result = crop
+        source = "legacy_crop" if mode == "legacy_crop" else "crop"
+        disagreement = None
+        if full is not None:
+            disagreement = full.classification.primary.class_id != crop.classification.primary.class_id
+            result, source = combine(full, crop, self.species, self.policy.alpha,
+                                     min_full_margin=self.policy.min_full_margin)
+        return self._evidence(
+            result, "localized", source, disagreement=disagreement,
+            detection_id=f"animal-{animal.index}", detection_index=animal.index,
+            detection=animal.detection, crop_box=animal.crop_box,
+        )
+
     def predict(self, image, *, mode="adaptive"):
         if mode not in MODES:
             raise ValueError(f"Unknown inference mode: {mode}")
@@ -201,9 +278,7 @@ class AdaptivePipeline:
             nonlocal classifier_calls
             try:
                 classifier_calls += 1
-                result = self.classifier.predict_probabilities(pixels)
-                validate_prediction(result, self.species)
-                return result
+                return self.classify_pixels(pixels)
             except Exception as exc:
                 errors.append(InferenceError("classifier", type(exc).__name__, str(exc), index))
                 return None
@@ -212,74 +287,34 @@ class AdaptivePipeline:
             full = classify(source)
         if mode != "full_image":
             try:
-                if self.detector is None:
-                    raise ValueError("A detector is required for localization")
-                detector_calls += 1
-                detections = self.detector.detect_indexed(source)
-                if not isinstance(detections, list):
-                    raise TypeError("Expected an indexed detection list")
+                if self.detector is not None:
+                    detector_calls += 1
+                plan = self.detection_plan(source, mode=mode)
             except Exception as exc:
                 errors.append(InferenceError("detector", type(exc).__name__, str(exc)))
                 localization = "error"
-                detections = None
-            if detections is not None:
-                accepted_count = len(detections)
+            else:
+                accepted_count = plan.accepted_count
                 localization = "no_qualifying_detection"
-                indices = Counter(item[0] for item in detections
-                                  if isinstance(item, (list, tuple)) and len(item) == 2
-                                  and type(item[0]) is int and item[0] >= 0)
-                duplicate_indices = {index for index, count in indices.items() if count > 1}
-                errors.extend(InferenceError("detector", "ValueError", "Duplicate detector index", index)
-                              for index in sorted(duplicate_indices))
-                for item in detections:
-                    index = None
-                    stage = "detector"
+                errors.extend(plan.errors)
+                for animal in plan.animals:
                     try:
-                        if not isinstance(item, (list, tuple)) or len(item) != 2:
-                            raise ValueError("Expected an indexed animal detection")
-                        index, detection = item
-                        if type(index) is int and index in duplicate_indices:
-                            continue
-                        if (type(index) is not int or index < 0
-                                or not isinstance(detection, Detection) or detection.category != "animal"
-                                or not unit_number(detection.confidence)):
-                            raise ValueError("Invalid indexed animal detection")
-                        stage = "crop"
-                        if not is_valid_pixel_box(detection.box, source.size):
-                            raise ValueError("Invalid oriented detector box")
-                        crop_box = (detection.box if mode == "legacy_crop"
-                                    else padded_box(detection.box, source.size, self.policy.padding))
-                        crop = source.crop(crop_box)
-                        localization = "detected"
+                        crop = source.crop(animal.crop_box)
                     except Exception as exc:
-                        errors.append(InferenceError(stage, type(exc).__name__, str(exc),
-                                                     index if type(index) is int else None))
+                        errors.append(InferenceError("crop", type(exc).__name__, str(exc), animal.index))
                         continue
-
-                    # Scope whole-image evidence to single-animal requests only.
-                    paired = mode == "adaptive" and len(detections) == 1 and full is not None
-                    crop_result = classify(crop, index)
+                    localization = "detected"
+                    crop_result = classify(crop, animal.index)
                     if crop_result is None:
                         continue
-                    result = crop_result
-                    evidence_source = "legacy_crop" if mode == "legacy_crop" else "crop"
-                    disagreement = None
-                    if paired:
-                        disagreement = (full.classification.primary.class_id
-                                        != crop_result.classification.primary.class_id)
-                        result, evidence_source = combine(
-                            full, crop_result, self.species, self.policy.alpha,
-                            min_full_margin=self.policy.min_full_margin,
-                        )
-                    localized.append(self._evidence(
-                        result, "localized", evidence_source, disagreement=disagreement,
-                        detection_id=f"animal-{index}", detection_index=index,
-                        detection=detection, crop_box=crop_box,
+                    paired_full = full if mode == "adaptive" and accepted_count == 1 else None
+                    localized.append(self.localized_evidence(
+                        animal, crop_result, full=paired_full, mode=mode,
                     ))
-                if mode == "crop_fallback" and not detections:
+                if mode == "crop_fallback" and not accepted_count:
                     full = classify(source)
 
-        whole = self._evidence(full, "whole_image", "full_image") if full is not None else None
+        whole = self.whole_evidence(full) if full is not None else None
         evidence = [*localized, *([whole] if whole else [])]
         if errors:
             status = "partial" if evidence else "error"
