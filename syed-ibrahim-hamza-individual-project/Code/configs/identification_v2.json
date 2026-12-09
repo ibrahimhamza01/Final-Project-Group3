@@ -1,0 +1,5 @@
+{
+  "mode": "full_image",
+  "device": "cuda:0",
+  "selected_policy": "full_image"
+}
